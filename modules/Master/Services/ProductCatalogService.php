@@ -96,52 +96,6 @@ class ProductCatalogService
     // ─────────────────────────────────────────────
 
 
-    /* public function create(array $data, int $userId): array
-    {
-        $this->assertUniqueSku(trim((string) ($data['sku'] ?? '')));
-        $this->assertUniqueBarcode(
-            !empty($data['barcode']) ? trim((string) $data['barcode']) : null
-        );
-        $this->assertCategoryExists((int) $data['category_id']);
-        $this->assertUnitExists((int) $data['unit_id']);
-
-        $this->db->transBegin();
-
-        try {
-            $productId = $this->insertProduct($data, $userId);
-
-            $this->createBaseUnit($productId, $data);
-
-            if (array_key_exists('prices', $data)) {
-                $this->saveExtraPrices($productId, $data['prices']);
-            } else {
-                $this->createInitialPrice($productId, $data);
-            }
-
-            $this->saveExtraUnits($productId, $data['units'] ?? []);
-            $this->saveAttributes($productId, $data['attributes'] ?? [], $userId);
-
-            if ($this->db->transStatus() === false) {
-                throw new \RuntimeException('Transaksi pembuatan produk gagal.');
-            }
-
-            $this->db->transCommit();
-        } catch (\Throwable $e) {
-            $this->db->transRollback();
-
-            if ($e instanceof DomainException) {
-                throw $e;
-            }
-
-            throw new \RuntimeException(
-                'Gagal membuat produk: ' . $e->getMessage(),
-                0,
-                $e
-            );
-        }
-
-        return $this->detail($productId);
-    } */
 
     public function create(array $data, int $userId): array
     {
@@ -669,40 +623,39 @@ class ProductCatalogService
         }
 
         $baseUnitId = (int) $product['unit_id'];
+        $existingUnits = $this->units->getByProductId($productId);
+        $existingActiveExtraIds = [];
+
+        foreach ($existingUnits as $existingUnit) {
+            if ((int) $existingUnit['is_active'] === 1 && (int) $existingUnit['is_base'] === 0) {
+                $existingActiveExtraIds[] = (int) $existingUnit['unit_id'];
+            }
+        }
+
         $keepUnitIds = [];
+        $explicitlyDisabledUnitIds = [];
 
         foreach ($units as $item) {
             if (!is_array($item)) {
-                throw DomainException::validation(
-                    'Format satuan produk tidak valid.'
-                );
+                throw DomainException::validation('Format satuan produk tidak valid.');
             }
 
             $this->validateUnitPayload($item);
 
             $unitId = (int) $item['unit_id'];
             $isBase = (int) ($item['is_base'] ?? 0);
+            $isActive = (int) ($item['is_active'] ?? 1);
 
             if (in_array($unitId, $keepUnitIds, true)) {
-                throw DomainException::validation(
-                    "Satuan ID {$unitId} dikirim lebih dari satu kali."
-                );
+                throw DomainException::validation("Satuan ID {$unitId} dikirim lebih dari satu kali.");
             }
 
             if ($isBase === 1 && $unitId !== $baseUnitId) {
-                throw DomainException::validation(
-                    'Satuan dasar harus sama dengan products.unit_id.'
-                );
+                throw DomainException::validation('Satuan dasar harus sama dengan products.unit_id.');
             }
 
             if ($isBase === 0 && $unitId === $baseUnitId) {
-                throw DomainException::validation(
-                    'Satuan dasar tidak boleh menjadi satuan tambahan.'
-                );
-            }
-
-            if ($isBase === 1) {
-                $this->units->resetBaseFlag($productId);
+                throw DomainException::validation('Satuan dasar tidak boleh menjadi satuan tambahan.');
             }
 
             $this->units->upsert(
@@ -711,35 +664,25 @@ class ProductCatalogService
                 $this->buildUnitPayload($productId, $item)
             );
 
+            if ($isActive === 0) {
+                $explicitlyDisabledUnitIds[] = $unitId;
+            }
+
             $keepUnitIds[] = $unitId;
         }
 
-        // Tutup harga aktif milik satuan tambahan yang akan dinonaktifkan.
-        $activeUnits = $this->units->getByProductId($productId);
-        $deactivatedUnitIds = [];
+        $omittedUnitIds = array_values(array_diff($existingActiveExtraIds, $keepUnitIds));
+        $unitIdsToClose = array_values(array_unique(array_merge(
+            $omittedUnitIds,
+            $explicitlyDisabledUnitIds
+        )));
 
-        foreach ($activeUnits as $activeUnit) {
-            $unitId = (int) $activeUnit['unit_id'];
-
-            if (
-                (int) $activeUnit['is_active'] === 1
-                && (int) $activeUnit['is_base'] === 0
-                && !in_array($unitId, $keepUnitIds, true)
-            ) {
-                $deactivatedUnitIds[] = $unitId;
-            }
+        if ($unitIdsToClose !== []) {
+            $this->prices->closeForUnits($productId, $unitIdsToClose);
         }
 
-        if ($deactivatedUnitIds !== []) {
-            $this->prices->closeForUnits($productId, $deactivatedUnitIds);
-        }
-
-        // Satuan dasar tidak ikut dinonaktifkan.
-        // Satuan tambahan yang tidak dikirim menjadi nonaktif.
         $this->units->deactivateExcept($productId, $keepUnitIds);
     }
-
-
 
     private function saveExtraPrices(int $productId, array $prices): void
     {
@@ -879,35 +822,37 @@ class ProductCatalogService
     private function validateUnitPayload(array $item): void
     {
         $unitId = (int) ($item['unit_id'] ?? 0);
-        $factor = (float) ($item['conversion_factor'] ?? 0);
+        $factor = $item['conversion_factor'] ?? null;
 
-        if ($unitId <= 0 || !is_finite($factor) || $factor <= 0) {
-            throw DomainException::validation(
-                'Satuan dan faktor konversi wajib valid.'
-            );
+        if ($unitId <= 0 || !is_numeric($factor) || !is_finite((float) $factor) || (float) $factor <= 0) {
+            throw DomainException::validation('Satuan dan faktor konversi wajib valid.');
         }
 
         if (!$this->unitModel->find($unitId)) {
-            throw DomainException::validation(
-                "Satuan ID {$unitId} tidak ditemukan."
-            );
+            throw DomainException::validation("Satuan ID {$unitId} tidak ditemukan.");
         }
 
         foreach (['is_base', 'is_purchase_unit', 'is_sale_unit', 'is_active'] as $flag) {
-            if (isset($item[$flag]) && !in_array((int) $item[$flag], [0, 1], true)) {
-                throw DomainException::validation(
-                    "Nilai {$flag} harus 0 atau 1."
-                );
+            if (array_key_exists($flag, $item) && !in_array((string) $item[$flag], ['0', '1'], true)) {
+                throw DomainException::validation("Nilai {$flag} harus 0 atau 1.");
             }
         }
 
-        if ((int) ($item['is_base'] ?? 0) === 1 && abs($factor - 1) > 0.000001) {
+        $isBase = (int) ($item['is_base'] ?? 0);
+        $isPurchase = (int) ($item['is_purchase_unit'] ?? 0);
+        $isSale = (int) ($item['is_sale_unit'] ?? 1);
+        $isActive = (int) ($item['is_active'] ?? 1);
+
+        if ($isBase === 1 && abs((float) $factor - 1.0) > 0.000001) {
+            throw DomainException::validation('Faktor konversi satuan dasar harus 1.');
+        }
+
+        if ($isActive === 1 && $isPurchase === 0 && $isSale === 0) {
             throw DomainException::validation(
-                'Faktor konversi satuan dasar harus 1.'
+                'Satuan aktif harus digunakan untuk pembelian, penjualan, atau keduanya.'
             );
         }
     }
-
 
     private function buildUnitPayload(int $productId, array $item): array
     {
@@ -925,8 +870,5 @@ class ProductCatalogService
         ];
     }
 
-    private function getPriceRepository(): ProductPriceRepository
-    {
-        return new ProductPriceRepository();
-    }
+
 }
