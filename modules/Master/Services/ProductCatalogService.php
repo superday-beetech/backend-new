@@ -146,13 +146,31 @@ class ProductCatalogService
 
                 $this->createBaseUnit($productId, $data);
 
-                if (array_key_exists('prices', $data)) {
-                    $this->saveExtraPrices($productId, $data['prices']);
-                } else {
-                    $this->createInitialPrice($productId, $data);
-                }
+
+
+                // Buat satuan tambahan sebelum harga mereferensikan unit_id-nya.
+
 
                 $this->saveExtraUnits($productId, $data['units'] ?? []);
+
+
+
+                if (array_key_exists('prices', $data)) {
+
+
+                    $this->saveExtraPrices($productId, $data['prices']);
+
+
+                } else {
+
+
+                    $this->createInitialPrice($productId, $data);
+
+
+                }
+
+
+
                 $this->saveAttributes($productId, $data['attributes'] ?? [], $userId);
 
                 if ($this->db->transStatus() === false) {
