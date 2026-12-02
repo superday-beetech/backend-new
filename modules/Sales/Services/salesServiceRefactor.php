@@ -4,18 +4,25 @@ declare(strict_types=1);
 
 namespace Modules\Sales\Services;
 
+use CodeIgniter\Database\BaseConnection;
+use CodeIgniter\Database\Exceptions\DatabaseException;
+use Closure;
 use Config\Database;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Modules\Core\Config\DatabaseConnect;
 use Modules\Master\Services\ProductPriceResolver;
+use Modules\Sales\Config\SalesPolicy;
+use Modules\Sales\Exceptions\BusinessRuleException;
+use Modules\Sales\Exceptions\ConflictException;
+use Modules\Sales\Exceptions\InsufficientStockException;
+use Modules\Sales\Exceptions\SaleAccessDeniedException;
+use Modules\Sales\Exceptions\SaleNotFoundException;
+use Modules\Core\Services\DocumentNumberService;
 use RuntimeException;
 use Throwable;
-use CodeIgniter\Database\BaseConnection;
-use CodeIgniter\Database\Exceptions\DatabaseException;
-use Modules\Sales\Config\SalesPolicy;
 
-class SalesServiceRefactor
+class SalesService
 {
     private const PAYMENT_METHODS = [
         'cash',
@@ -39,42 +46,107 @@ class SalesServiceRefactor
         'cancelled',
     ];
 
+    private DocumentNumberService $documentNumbers;
+
     private const MAX_DUE_DATE_HORIZON_DAYS = 365;
     private const MAX_PAYMENT_ROUNDING_TOLERANCE = 0.05;
     private const MAX_NUMBER_ATTEMPTS = 5;
-    private const EPSILON = 0.000001;
     private const MAX_TRANSACTION_ATTEMPTS = 3;
-    /**
-     * Kebijakan harga server:
-     * - off     : percaya unit_price dari klien (perilaku lama).
-     * - warn    : bandingkan dengan harga server, catat selisih di log,
-     *             tetap pakai harga klien. Untuk masa uji.
-     * - enforce : harga ditentukan server; unit_price klien yang berbeda
-     *             ditolak (harga basi), dan produk tanpa harga ditolak.
-     */
-    private const PRICE_MODE = 'warn';
-    private const PRICE_TOLERANCE = 0.005;
+    private const EPSILON = 0.000001;
+    private const BATCH_LOCK_CHUNK = 20;
+    // Batas ukuran request dan nilai. Sesuaikan dengan lebar DECIMAL kolom.
+    private const MAX_ITEMS = 200;
+    private const MAX_CHARGES = 20;
+    private const MAX_QUANTITY = 999999.999;
+    private const MAX_ABS_VALUE = 1.0E+12;
+
+    // Field volatil dari klien yang tidak ikut hash idempotensi.
+    private const HASH_IGNORED_SALE_KEYS = ['sale_date'];
 
     private BaseConnection $db;
     private SaleNumberService $saleNumberService;
     private ProductPriceResolver $priceResolver;
+    private SalesPolicy $policy;
+    private Closure $clock;
     private bool $transactionStarted = false;
 
-    private SalesPolicy $policy;
-
-    public function __construct()
-    {
-        $dbGroup = config(DatabaseConnect::class);
-
-        $this->policy = config(SalesPolicy::class);
+    public function __construct(
+        ?BaseConnection $db = null,
+        ?SaleNumberService $saleNumberService = null,
+        ?ProductPriceResolver $priceResolver = null,
+        ?SalesPolicy $policy = null,
+        ?Closure $clock = null
+    ) {
+        $this->policy = $policy ?? config(SalesPolicy::class);
 
         if (!in_array($this->policy->priceMode, ['off', 'warn', 'enforce'], true)) {
             throw new RuntimeException('Konfigurasi priceMode tidak valid.');
         }
 
-        $this->db = Database::connect($dbGroup->con);
-        $this->saleNumberService = new SaleNumberService($this->db);
-        $this->priceResolver = new ProductPriceResolver();
+        if (!in_array($this->policy->saleAccessPolicy, ['any', 'creator'], true)) {
+            throw new RuntimeException('Konfigurasi saleAccessPolicy tidak valid.');
+        }
+
+        if ($db === null) {
+            $dbGroup = config(DatabaseConnect::class);
+            $db = Database::connect($dbGroup->con);
+        }
+
+        $this->db = $db;
+
+        $this->clock = $clock
+            ?? static fn (): DateTimeImmutable => new DateTimeImmutable('now');
+
+        $this->saleNumberService = $saleNumberService
+            ?? new SaleNumberService(
+                $db,
+                $this->policy->isolationLevel,
+                $this->policy->maxActiveReservations
+            );
+
+        $this->priceResolver = $priceResolver ?? new ProductPriceResolver();
+        $this->documentNumbers = $documentNumbers ?? new DocumentNumberService($db);
+    }
+
+    // =========================================================
+    // CLOCK / LOGGING
+    // =========================================================
+
+    private function now(): DateTimeImmutable
+    {
+        return ($this->clock)();
+    }
+
+    private function nowString(): string
+    {
+        return $this->now()->format('Y-m-d H:i:s');
+    }
+
+    private function today(): string
+    {
+        return $this->now()->format('Y-m-d');
+    }
+
+    private function logEvent(
+        string $event,
+        array $context = [],
+        string $level = 'info'
+    ): void {
+        $requestId = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
+
+        if (is_string($requestId) && $requestId !== '') {
+            $context['request_id'] = $requestId;
+        }
+
+        log_message(
+            $level,
+            $event . ' ' . json_encode(
+                $context,
+                JSON_UNESCAPED_UNICODE
+                    | JSON_UNESCAPED_SLASHES
+                    | JSON_PARTIAL_OUTPUT_ON_ERROR
+            )
+        );
     }
 
     // =========================================================
@@ -96,6 +168,28 @@ class SalesServiceRefactor
             );
         }
 
+        $locationCode = $this->resolveLocationCode($userId);
+
+        return $this->saleNumberService->reserve(
+            $reservationKey,
+            $userId,
+            $manualNumber,
+            $locationCode
+        );
+    }
+
+    /**
+     * @deprecated Hanya pratinjau acak, bukan nomor yang direservasi dan
+     *             formatnya tidak sama dengan nomor asli. Gunakan
+     *             reserveSaleNumber().
+     */
+    public function previewSaleNumber(): string
+    {
+        return $this->generateSaleNumber();
+    }
+
+    private function resolveLocationCode(int $userId): string
+    {
         $context = service('organizationContext')
             ->getCurrentContext($userId);
 
@@ -115,17 +209,7 @@ class SalesServiceRefactor
             );
         }
 
-        return $this->saleNumberService->reserve(
-            $reservationKey,
-            $userId,
-            $manualNumber,
-            strtoupper(trim($locationCode))
-        );
-    }
-
-    public function previewSaleNumber(): string
-    {
-        return $this->generateSaleNumber();
+        return strtoupper(trim($locationCode));
     }
 
     // =========================================================
@@ -171,14 +255,18 @@ class SalesServiceRefactor
         $idempotencyKey = trim((string) $idempotencyKey);
 
         if ($idempotencyKey === '') {
-            throw new InvalidArgumentException('Idempotency-Key wajib dikirim.');
+            throw new InvalidArgumentException(
+                'Idempotency-Key wajib dikirim.'
+            );
         }
 
         if (strlen($idempotencyKey) > 128) {
-            throw new InvalidArgumentException('Idempotency-Key maksimal 128 karakter.');
+            throw new InvalidArgumentException(
+                'Idempotency-Key maksimal 128 karakter.'
+            );
         }
 
-        // Hash dihitung dari payload mentah klien (sebelum penyesuaian server),
+        // Hash dari payload mentah klien (sebelum penyesuaian server),
         // sehingga retry dengan payload sama selalu menghasilkan hash sama.
         $payloadHash = $this->createCheckoutPayloadHash($data, $payment);
 
@@ -189,35 +277,43 @@ class SalesServiceRefactor
             $idempotencyKey,
             $payloadHash
         ): int {
-            $now = date('Y-m-d H:i:s');
+            $now = $this->nowString();
 
-            // Butuh unique index (user_id, idempotency_key).
-            // Tanpa IGNORE agar error lain (FK, truncation) tidak ditelan.
+            // Memerlukan unique index (user_id, idempotency_key).
+            // Tanpa INSERT IGNORE agar error lain (FK, truncation) tidak ditelan.
             $result = $this->db->query(
                 'INSERT INTO sale_sync_requests
-                (user_id, idempotency_key, payload_hash, sale_id, created_at)
-             VALUES (?, ?, ?, NULL, ?)
-             ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
+                    (user_id, idempotency_key, payload_hash, sale_id, created_at)
+                 VALUES (?, ?, ?, NULL, ?)
+                 ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
                 [$userId, $idempotencyKey, $payloadHash, $now]
             );
 
             if ($result === false) {
-                throw new RuntimeException('Gagal menyimpan kunci idempotensi checkout.');
+                throw new RuntimeException(
+                    'Gagal menyimpan kunci idempotensi checkout.'
+                );
             }
 
             $request = $this->db->query(
                 'SELECT id, payload_hash, sale_id
-             FROM sale_sync_requests
-             WHERE user_id = ? AND idempotency_key = ?
-             FOR UPDATE',
+                 FROM sale_sync_requests
+                 WHERE user_id = ?
+                   AND idempotency_key = ?
+                 FOR UPDATE',
                 [$userId, $idempotencyKey]
             )->getRowArray();
 
             if (!$request) {
-                throw new RuntimeException('Data idempotensi checkout tidak ditemukan.');
+                throw new RuntimeException(
+                    'Data idempotensi checkout tidak ditemukan.'
+                );
             }
 
-            if (!hash_equals((string) $request['payload_hash'], $payloadHash)) {
+            if (!hash_equals(
+                (string) $request['payload_hash'],
+                $payloadHash
+            )) {
                 throw new \DomainException(
                     'Idempotency-Key sudah digunakan untuk payload berbeda.'
                 );
@@ -236,7 +332,7 @@ class SalesServiceRefactor
                 ->where('sale_id', null)
                 ->update([
                     'sale_id'    => $saleId,
-                    'updated_at' => date('Y-m-d H:i:s'),
+                    'updated_at' => $this->nowString(),
                 ]);
 
             if (!$updated || $this->db->affectedRows() !== 1) {
@@ -248,28 +344,6 @@ class SalesServiceRefactor
             return $saleId;
         });
     }
-
-    private function applyPaidRounding(array $payment, float $total): array
-    {
-        if (($payment['settlement_mode'] ?? '') !== 'paid') {
-            return $payment;
-        }
-
-        $paid = round(
-            $this->numericValue($payment['amount'] ?? 0, 'Jumlah pembayaran'),
-            2
-        );
-
-        $delta = abs($paid - $total);
-
-        if ($delta > self::EPSILON && $delta <= self::MAX_PAYMENT_ROUNDING_TOLERANCE) {
-            $payment['amount'] = $total;
-            $payment['applied_amount'] = $total;
-        }
-
-        return $payment;
-    }
-
 
     // =========================================================
     // DRAFT CREATION
@@ -285,7 +359,13 @@ class SalesServiceRefactor
             );
         }
 
-        $now = date('Y-m-d H:i:s');
+        if (count($items) > self::MAX_ITEMS) {
+            throw new InvalidArgumentException(
+                'Jumlah item melebihi batas ' . self::MAX_ITEMS . '.'
+            );
+        }
+
+        $now = $this->nowString();
 
         $customerId = $this->resolveCustomerId($data);
         $saleDate = $this->normalizeDate($data['sale_date'] ?? null);
@@ -352,7 +432,7 @@ class SalesServiceRefactor
         );
 
         if ($reservationKey === '' || $saleNumber === '') {
-            throw new RuntimeException(
+            throw new BusinessRuleException(
                 'Reservasi dan nomor transaksi wajib tersedia.'
             );
         }
@@ -396,8 +476,11 @@ class SalesServiceRefactor
                 );
             }
         } catch (DatabaseException $e) {
-            if (str_contains(strtolower($e->getMessage()), 'duplicate')) {
-                throw new RuntimeException(
+            if (
+                (int) $e->getCode() === 1062
+                || str_contains(strtolower($e->getMessage()), 'duplicate')
+            ) {
+                throw new ConflictException(
                     'Nomor penjualan sudah digunakan. Silakan reservasi ulang.',
                     0,
                     $e
@@ -444,6 +527,12 @@ class SalesServiceRefactor
         if (!is_array($charges)) {
             throw new InvalidArgumentException(
                 'Format biaya tambahan tidak valid.'
+            );
+        }
+
+        if (count($charges) > self::MAX_CHARGES) {
+            throw new InvalidArgumentException(
+                'Jumlah biaya tambahan melebihi batas ' . self::MAX_CHARGES . '.'
             );
         }
 
@@ -556,10 +645,10 @@ class SalesServiceRefactor
         array $payment,
         int $userId
     ): bool {
-        $sale = $this->lockSaleHeader($saleId);
+        $sale = $this->lockSaleHeader($saleId, $userId);
 
         if (($sale['status'] ?? null) !== 'draft') {
-            throw new RuntimeException(
+            throw new ConflictException(
                 'Hanya transaksi draft yang dapat diposting.'
             );
         }
@@ -567,24 +656,32 @@ class SalesServiceRefactor
         $items = $this->lockSaleItems($saleId);
 
         if ($items === []) {
-            throw new RuntimeException(
+            throw new BusinessRuleException(
                 'Transaksi tidak memiliki item.'
             );
         }
 
         $totalAmount = round(
-            $this->numericValue($sale['total_amount'] ?? null, 'Total transaksi'),
+            $this->numericValue(
+                $sale['total_amount'] ?? null,
+                'Total transaksi'
+            ),
             2
         );
 
         if ($totalAmount <= 0) {
-            throw new InvalidArgumentException('Total transaksi harus lebih besar dari nol.');
+            throw new InvalidArgumentException(
+                'Total transaksi harus lebih besar dari nol.'
+            );
         }
 
-        // BARU: pembulatan terhadap total server, berlaku juga untuk postSale() publik.
+        // Pembulatan terhadap total server yang sudah tersimpan.
         $payment = $this->applyPaidRounding($payment, $totalAmount);
 
-        $paidAmount = $this->resolvePaidAmount($payment, $totalAmount);
+        $paidAmount = $this->resolvePaidAmount(
+            $payment,
+            $totalAmount
+        );
 
         $paymentMethod = $this->resolvePaymentMethod(
             $payment,
@@ -614,16 +711,23 @@ class SalesServiceRefactor
 
         // Urutan lock deterministik (product_id, lalu id) mencegah deadlock
         // antar keranjang yang berisi produk sama dengan urutan berbeda.
+        // Hanya urutan pemrosesan; urutan baris tersimpan tidak berubah.
         usort(
             $items,
-            static fn (array $a, array $b): int =>
-            [(int) $a['product_id'], (int) $a['id']]
-            <=> [(int) $b['product_id'], (int) $b['id']]
+            static fn (array $a, array $b): int => [
+                (int) $a['product_id'],
+                (int) $a['id'],
+            ] <=> [
+                (int) $b['product_id'],
+                (int) $b['id'],
+            ]
         );
 
         foreach ($items as $item) {
             $this->allocateStock($sale, $item, $userId);
         }
+
+        $this->assertPostingIntegrity($saleId, $sale);
 
         if ($paidAmount > 0) {
             $this->recordPayment(
@@ -637,7 +741,7 @@ class SalesServiceRefactor
             );
         }
 
-        $now = date('Y-m-d H:i:s');
+        $now = $this->nowString();
 
         $updated = $this->db->table('sales')
             ->where('id', $saleId)
@@ -674,7 +778,7 @@ class SalesServiceRefactor
         return true;
     }
 
-    private function lockSaleHeader(int $saleId): array
+    private function lockSaleHeader(int $saleId, int $userId): array
     {
         $sale = $this->db->query(
             'SELECT * FROM sales WHERE id = ? FOR UPDATE',
@@ -682,10 +786,12 @@ class SalesServiceRefactor
         )->getRowArray();
 
         if (!$sale) {
-            throw new RuntimeException(
+            throw new SaleNotFoundException(
                 'Transaksi penjualan tidak ditemukan.'
             );
         }
+
+        $this->assertSaleAccess($sale, $userId);
 
         return $sale;
     }
@@ -702,37 +808,132 @@ class SalesServiceRefactor
         )->getResultArray();
     }
 
+    /**
+     * Jaring pengaman sebelum commit: item teralokasi penuh, subtotal item
+     * sama dengan header, dan kuantitas item sama dengan pergerakan stok.
+     */
+    private function assertPostingIntegrity(int $saleId, array $sale): void
+    {
+        $items = $this->db->query(
+            'SELECT COALESCE(SUM(subtotal), 0)         AS subtotal_sum,
+                    COALESCE(SUM(quantity_base), 0)    AS base_sum,
+                    COALESCE(SUM(batch_id IS NULL), 0) AS unallocated
+             FROM sale_items
+             WHERE sale_id = ?',
+            [$saleId]
+        )->getRowArray();
+
+        $moved = $this->db->query(
+            "SELECT COALESCE(SUM(quantity_out), 0) AS out_sum
+             FROM stock_movements
+             WHERE reference_type = 'sale'
+               AND reference_id = ?
+               AND movement_type = 'out'",
+            [$saleId]
+        )->getRowArray();
+
+        $problems = [];
+
+        if ((int) ($items['unallocated'] ?? 0) > 0) {
+            $problems[] = 'ada item tanpa batch';
+        }
+
+        if (
+            abs((float) $items['subtotal_sum'] - (float) $sale['subtotal']) > 0.01
+        ) {
+            $problems[] = 'subtotal item tidak sama dengan subtotal transaksi';
+        }
+
+        if (
+            abs((float) $items['base_sum'] - (float) $moved['out_sum']) > 0.001
+        ) {
+            $problems[] = 'kuantitas item tidak sama dengan pergerakan stok';
+        }
+
+        if ($problems !== []) {
+            $this->logEvent('posting.integrity_failed', [
+                'sale_id'  => $saleId,
+                'problems' => $problems,
+            ], 'error');
+
+            throw new RuntimeException(
+                'Verifikasi integritas transaksi gagal. Transaksi dibatalkan.'
+            );
+        }
+    }
+
+    // =========================================================
+    // ACCESS CONTROL
+    // =========================================================
+
+    /**
+     * Kebijakan akses transaksi. 'any' = perilaku lama; 'creator' = hanya
+     * pembuat. Isolasi antar cabang menyusul setelah sales punya
+     * organization_id/unit_id.
+     */
+    private function assertSaleAccess(array $sale, int $userId): void
+    {
+        if (
+            $this->policy->saleAccessPolicy === 'creator'
+            && (int) ($sale['created_by'] ?? 0) !== $userId
+        ) {
+            throw new SaleAccessDeniedException(
+                'Anda tidak berhak mengakses transaksi ini.'
+            );
+        }
+    }
+
     // =========================================================
     // HOLD / RESUME / CANCEL
     // =========================================================
 
     public function holdSale(int $saleId, int $userId): bool
     {
-        return $this->changeDraftState(
+        return $this->transitionStatus(
             $saleId,
             $userId,
-            'draft',
-            'held',
+            ['draft'],
+            static fn (): string => 'held',
             'Transaksi tidak dapat ditahan.'
         );
     }
 
     public function resumeSale(int $saleId, int $userId): bool
     {
-        return $this->changeDraftState(
+        return $this->transitionStatus(
             $saleId,
             $userId,
-            'held',
-            'draft',
+            ['held'],
+            static fn (): string => 'draft',
             'Transaksi tidak dapat dilanjutkan.'
         );
     }
 
-    private function changeDraftState(
+    /**
+     * @param bool $restoreHeld Dipertahankan demi kompatibilitas: draft
+     *        dikembalikan ke 'held' alih-alih dibatalkan. Untuk menahan
+     *        draft gunakan holdSale().
+     */
+    public function cancelSale(
         int $saleId,
         int $userId,
-        string $currentStatus,
-        string $targetStatus,
+        bool $restoreHeld = false
+    ): bool {
+        return $this->transitionStatus(
+            $saleId,
+            $userId,
+            ['draft', 'held'],
+            static fn (string $current): string =>
+                ($restoreHeld && $current === 'draft') ? 'held' : 'cancelled',
+            'Hanya transaksi draft atau held yang dapat dibatalkan.'
+        );
+    }
+
+    private function transitionStatus(
+        int $saleId,
+        int $userId,
+        array $allowedFrom,
+        Closure $resolveTarget,
         string $errorMessage
     ): bool {
         $this->assertPositiveId($saleId, 'Transaksi');
@@ -741,12 +942,12 @@ class SalesServiceRefactor
         return $this->transactional(function () use (
             $saleId,
             $userId,
-            $currentStatus,
-            $targetStatus,
+            $allowedFrom,
+            $resolveTarget,
             $errorMessage
         ): bool {
             $sale = $this->db->query(
-                'SELECT id, status
+                'SELECT id, status, created_by
                  FROM sales
                  WHERE id = ?
                  FOR UPDATE',
@@ -754,83 +955,29 @@ class SalesServiceRefactor
             )->getRowArray();
 
             if (!$sale) {
-                throw new RuntimeException(
+                throw new SaleNotFoundException(
                     'Transaksi penjualan tidak ditemukan.'
                 );
             }
 
-            if ($sale['status'] !== $currentStatus) {
-                throw new RuntimeException($errorMessage);
+            $this->assertSaleAccess($sale, $userId);
+
+            if (!in_array($sale['status'], $allowedFrom, true)) {
+                throw new ConflictException($errorMessage);
             }
 
             $updated = $this->db->table('sales')
                 ->where('id', $saleId)
-                ->where('status', $currentStatus)
+                ->where('status', $sale['status'])
                 ->update([
-                    'status'     => $targetStatus,
+                    'status'     => $resolveTarget($sale['status']),
                     'updated_by' => $userId,
-                    'updated_at' => date('Y-m-d H:i:s'),
+                    'updated_at' => $this->nowString(),
                 ]);
 
             if (!$updated || $this->db->affectedRows() !== 1) {
                 throw new RuntimeException(
                     'Status transaksi gagal diperbarui.'
-                );
-            }
-
-            return true;
-        });
-    }
-
-    public function cancelSale(
-        int $saleId,
-        int $userId,
-        bool $restoreHeld = false
-    ): bool {
-        $this->assertPositiveId($saleId, 'Transaksi');
-        $this->assertPositiveId($userId, 'Pengguna');
-
-        return $this->transactional(function () use (
-            $saleId,
-            $userId,
-            $restoreHeld
-        ): bool {
-            $sale = $this->db->query(
-                'SELECT id, status
-                 FROM sales
-                 WHERE id = ?
-                 FOR UPDATE',
-                [$saleId]
-            )->getRowArray();
-
-            if (!$sale) {
-                throw new RuntimeException(
-                    'Transaksi penjualan tidak ditemukan.'
-                );
-            }
-
-            if (!in_array($sale['status'], ['draft', 'held'], true)) {
-                throw new RuntimeException(
-                    'Hanya transaksi draft atau held yang dapat dibatalkan.'
-                );
-            }
-
-            $targetStatus = (
-                $restoreHeld && $sale['status'] === 'draft'
-            ) ? 'held' : 'cancelled';
-
-            $updated = $this->db->table('sales')
-                ->where('id', $saleId)
-                ->whereIn('status', ['draft', 'held'])
-                ->update([
-                    'status'     => $targetStatus,
-                    'updated_by' => $userId,
-                    'updated_at' => date('Y-m-d H:i:s'),
-                ]);
-
-            if (!$updated || $this->db->affectedRows() !== 1) {
-                throw new RuntimeException(
-                    'Transaksi gagal dibatalkan.'
                 );
             }
 
@@ -908,7 +1055,10 @@ class SalesServiceRefactor
         ];
     }
 
-    public function getSaleDetail(int $saleId): ?array
+    /**
+     * @param int|null $userId Jika diisi, kebijakan akses transaksi diterapkan.
+     */
+    public function getSaleDetail(int $saleId, ?int $userId = null): ?array
     {
         if ($saleId < 1) {
             return null;
@@ -923,6 +1073,10 @@ class SalesServiceRefactor
 
         if (!$sale) {
             return null;
+        }
+
+        if ($userId !== null) {
+            $this->assertSaleAccess($sale, $userId);
         }
 
         $sale['items'] = $this->db->table('sale_items si')
@@ -1030,46 +1184,33 @@ class SalesServiceRefactor
                 );
             }
 
+            if ($quantity > self::MAX_QUANTITY) {
+                throw new InvalidArgumentException(
+                    'Jumlah produk terlalu besar.'
+                );
+            }
+
             if (($clientPrice !== null && $clientPrice < 0) || $discount < 0) {
                 throw new InvalidArgumentException(
                     'Harga atau diskon tidak valid.'
                 );
             }
 
-            $product = $this->db->table('products')
-                ->select('id')
-                ->where('id', $productId)
-                ->where('is_active', 1)
-                ->where('deleted_at', null)
-                ->get()
-                ->getRowArray();
-
-            if (!$product) {
-                throw new InvalidArgumentException(
-                    "Produk ID {$productId} tidak ditemukan atau tidak aktif."
-                );
-            }
-
+            // Satu query: produk aktif sekaligus satuan jualnya.
             $productUnit = $this->db->table('product_units pu')
-                ->select('
-                    pu.product_id,
-                    pu.unit_id,
-                    pu.conversion_factor,
-                    u.name AS unit_name,
-                    u.abbreviation AS unit_abbreviation
-                ')
-                ->join('units u', 'u.id = pu.unit_id')
+                ->select('pu.conversion_factor')
+                ->join('products p', 'p.id = pu.product_id')
                 ->where('pu.product_id', $productId)
                 ->where('pu.unit_id', $unitId)
                 ->where('pu.is_active', 1)
                 ->where('pu.is_sale_unit', 1)
+                ->where('p.is_active', 1)
+                ->where('p.deleted_at', null)
                 ->get()
                 ->getRowArray();
 
             if (!$productUnit) {
-                throw new InvalidArgumentException(
-                    "Satuan penjualan tidak valid untuk produk ID {$productId}."
-                );
+                $this->throwInvalidItemReference($productId);
             }
 
             $conversionFactor = (float) $productUnit['conversion_factor'];
@@ -1135,6 +1276,26 @@ class SalesServiceRefactor
     }
 
     /**
+     * Hanya dijalankan pada jalur gagal untuk memilih pesan yang tepat.
+     */
+    private function throwInvalidItemReference(int $productId): never
+    {
+        $product = $this->db->table('products')
+            ->select('id')
+            ->where('id', $productId)
+            ->where('is_active', 1)
+            ->where('deleted_at', null)
+            ->get()
+            ->getRowArray();
+
+        throw new InvalidArgumentException(
+            $product
+                ? "Satuan penjualan tidak valid untuk produk ID {$productId}."
+                : "Produk ID {$productId} tidak ditemukan atau tidak aktif."
+        );
+    }
+
+    /**
      * Jenis pelanggan untuk pemilihan harga (NULL = harga umum).
      */
     private function resolveCustomerPriceType(?int $customerId): ?string
@@ -1155,7 +1316,12 @@ class SalesServiceRefactor
     }
 
     /**
-     * Menentukan harga satuan final sesuai PRICE_MODE.
+     * Menentukan harga satuan final sesuai SalesPolicy::$priceMode.
+     * - off     : percaya unit_price klien.
+     * - warn    : bandingkan dengan harga server, catat selisih, tetap
+     *             pakai harga klien (masa uji saja).
+     * - enforce : harga ditentukan server; harga klien yang berbeda
+     *             ditolak, produk tanpa harga ditolak.
      */
     private function applyPricePolicy(
         int $productId,
@@ -1164,7 +1330,9 @@ class SalesServiceRefactor
         ?string $customerType,
         ?float $clientPrice
     ): float {
-        if (self::PRICE_MODE === 'off') {
+        $mode = $this->policy->priceMode;
+
+        if ($mode === 'off') {
             if ($clientPrice === null) {
                 throw new InvalidArgumentException(
                     'Harga produk wajib diisi.'
@@ -1174,7 +1342,7 @@ class SalesServiceRefactor
             return $clientPrice;
         }
 
-        $enforce = self::PRICE_MODE === 'enforce';
+        $enforce = $mode === 'enforce';
 
         $resolved = $this->priceResolver->resolve(
             $productId,
@@ -1190,10 +1358,11 @@ class SalesServiceRefactor
                 );
             }
 
-            log_message(
-                'warning',
-                "Harga server tidak ditemukan: produk {$productId}, satuan {$unitId}, harga klien {$clientPrice}."
-            );
+            $this->logEvent('price.server_missing', [
+                'product_id'   => $productId,
+                'unit_id'      => $unitId,
+                'client_price' => $clientPrice,
+            ], 'warning');
 
             return $clientPrice;
         }
@@ -1202,12 +1371,15 @@ class SalesServiceRefactor
 
         if (
             $clientPrice !== null
-            && abs($clientPrice - $serverPrice) > self::PRICE_TOLERANCE
+            && abs($clientPrice - $serverPrice) > $this->policy->priceTolerance
         ) {
-            log_message(
-                'warning',
-                "Selisih harga: produk {$productId}, satuan {$unitId}, klien {$clientPrice}, server {$serverPrice}, mode " . self::PRICE_MODE . '.'
-            );
+            $this->logEvent('price.mismatch', [
+                'product_id'   => $productId,
+                'unit_id'      => $unitId,
+                'client_price' => $clientPrice,
+                'server_price' => $serverPrice,
+                'mode'         => $mode,
+            ], 'warning');
 
             if ($enforce) {
                 throw new InvalidArgumentException(
@@ -1255,6 +1427,14 @@ class SalesServiceRefactor
     // FEFO STOCK ALLOCATION
     // =========================================================
 
+    /**
+     * Alokasi stok FEFO per item. Batch dikunci bertahap (per potongan)
+     * sesuai urutan FEFO dan berhenti begitu kuantitas terpenuhi, sehingga
+     * produk dengan banyak batch tidak terkunci seluruhnya.
+     *
+     * Urutan FEFO: kedaluwarsa paling dekat lebih dulu, batch tanpa
+     * kedaluwarsa paling akhir, lalu id terkecil.
+     */
     private function allocateStock(
         array $sale,
         array $item,
@@ -1296,23 +1476,7 @@ class SalesServiceRefactor
             (string) $sale['sale_date']
         ))->format('Y-m-d H:i:s');
 
-        $today = date('Y-m-d');
-
-        // Kunci batch selama alokasi. Stok batch disimpan dalam satuan dasar.
-        $batches = $this->db->query(
-            "SELECT *
-             FROM product_batches
-             WHERE product_id = ?
-               AND status = 'available'
-               AND quantity_remaining > 0
-               AND (expired_at IS NULL OR expired_at >= ?)
-             ORDER BY
-                (expired_at IS NULL) ASC,
-                expired_at ASC,
-                id ASC
-             FOR UPDATE",
-            [$productId, $today]
-        )->getResultArray();
+        $today = $this->today();
 
         $remainingQuantity = $originalQuantity;
 
@@ -1356,214 +1520,258 @@ class SalesServiceRefactor
         $remainingDiscount = $originalDiscount;
 
         $firstAllocation = true;
-        $now = date('Y-m-d H:i:s');
+        $now = $this->nowString();
 
-        foreach ($batches as $batch) {
-            if ($remainingQuantity <= self::EPSILON) {
+        // Kursor FEFO: (kunci kedaluwarsa, id). Batch tanpa expired_at
+        // memakai kunci '9999-12-31' sehingga berada paling akhir.
+        // Jika expired_at bertipe DATETIME, ganti literal menjadi
+        // '1000-01-01 00:00:00' dan '9999-12-31 23:59:59'.
+        $cursorKey = '1000-01-01';
+        $cursorId = 0;
+
+        while ($remainingQuantity > self::EPSILON) {
+            // Kunci satu potongan batch berikutnya sesuai urutan FEFO.
+            $batches = $this->db->query(
+                "SELECT *,
+                    COALESCE(expired_at, '9999-12-31') AS fefo_key
+             FROM product_batches
+             WHERE product_id = ?
+               AND status = 'available'
+               AND quantity_remaining > 0
+               AND (expired_at IS NULL OR expired_at >= ?)
+               AND (
+                    COALESCE(expired_at, '9999-12-31') > ?
+                    OR (
+                        COALESCE(expired_at, '9999-12-31') = ?
+                        AND id > ?
+                    )
+               )
+             ORDER BY fefo_key ASC, id ASC
+             LIMIT " . self::BATCH_LOCK_CHUNK . "
+             FOR UPDATE",
+                [$productId, $today, $cursorKey, $cursorKey, $cursorId]
+            )->getResultArray();
+
+            if ($batches === []) {
                 break;
             }
 
-            $availableBase = round(
-                (float) $batch['quantity_remaining'],
-                3
-            );
+            foreach ($batches as $batch) {
+                // Kursor selalu maju, termasuk untuk batch yang dilewati,
+                // sehingga potongan berikutnya tidak membaca ulang batch ini.
+                $cursorKey = (string) $batch['fefo_key'];
+                $cursorId = (int) $batch['id'];
 
-            if ($availableBase <= 0) {
-                continue;
-            }
+                if ($remainingQuantity <= self::EPSILON) {
+                    break;
+                }
 
-            $maxSaleQuantity = floor(
-                (
-                    ($availableBase / $conversionFactor)
-                    + self::EPSILON
-                ) * 1000
-            ) / 1000;
-
-            if ($maxSaleQuantity <= 0) {
-                continue;
-            }
-
-            $allocated = round(
-                min($remainingQuantity, $maxSaleQuantity),
-                3
-            );
-
-            if ($allocated <= 0) {
-                continue;
-            }
-
-            $allocatedBase = round(
-                $allocated * $conversionFactor,
-                3
-            );
-
-            if (
-                $allocatedBase <= 0
-                || $allocatedBase > $availableBase + self::EPSILON
-            ) {
-                throw new RuntimeException(
-                    'Kuantitas alokasi batch tidak valid.'
+                $availableBase = round(
+                    (float) $batch['quantity_remaining'],
+                    3
                 );
-            }
 
-            $isLastAllocation = (
-                abs($allocated - $remainingQuantity) < self::EPSILON
-            );
+                if ($availableBase <= 0) {
+                    continue;
+                }
 
-            if ($isLastAllocation) {
-                $allocatedGross = $remainingGross;
-                $allocatedDiscount = $remainingDiscount;
-            } else {
-                $allocatedGross = round(
-                    $originalGross
-                    * ($allocated / $originalQuantity),
+                $maxSaleQuantity = floor(
+                    (
+                        ($availableBase / $conversionFactor)
+                        + self::EPSILON
+                    ) * 1000
+                ) / 1000;
+
+                if ($maxSaleQuantity <= 0) {
+                    continue;
+                }
+
+                $allocated = round(
+                    min($remainingQuantity, $maxSaleQuantity),
+                    3
+                );
+
+                if ($allocated <= 0) {
+                    continue;
+                }
+
+                $allocatedBase = round(
+                    $allocated * $conversionFactor,
+                    3
+                );
+
+                if (
+                    $allocatedBase <= 0
+                    || $allocatedBase > $availableBase + self::EPSILON
+                ) {
+                    throw new RuntimeException(
+                        'Kuantitas alokasi batch tidak valid.'
+                    );
+                }
+
+                $isLastAllocation = (
+                    abs($allocated - $remainingQuantity) < self::EPSILON
+                );
+
+                if ($isLastAllocation) {
+                    $allocatedGross = $remainingGross;
+                    $allocatedDiscount = $remainingDiscount;
+                } else {
+                    $allocatedGross = round(
+                        $originalGross
+                        * ($allocated / $originalQuantity),
+                        2
+                    );
+
+                    $allocatedGross = min(
+                        $allocatedGross,
+                        $remainingGross
+                    );
+
+                    $allocatedDiscount = round(
+                        $originalDiscount
+                        * ($allocated / $originalQuantity),
+                        2
+                    );
+
+                    $allocatedDiscount = min(
+                        $allocatedDiscount,
+                        $remainingDiscount
+                    );
+                }
+
+                $allocatedSubtotal = round(
+                    $allocatedGross - $allocatedDiscount,
                     2
                 );
 
-                $allocatedGross = min(
-                    $allocatedGross,
-                    $remainingGross
+                if (
+                    $allocatedGross < 0
+                    || $allocatedDiscount < 0
+                    || $allocatedSubtotal < 0
+                ) {
+                    throw new RuntimeException(
+                        'Nilai hasil alokasi penjualan tidak valid.'
+                    );
+                }
+
+                $unitCost = $this->numericValue(
+                    $batch['unit_cost'],
+                    'Harga pokok batch'
                 );
 
-                $allocatedDiscount = round(
-                    $originalDiscount
-                    * ($allocated / $originalQuantity),
-                    2
-                );
-
-                $allocatedDiscount = min(
-                    $allocatedDiscount,
-                    $remainingDiscount
-                );
-            }
-
-            $allocatedSubtotal = round(
-                $allocatedGross - $allocatedDiscount,
-                2
-            );
-
-            if (
-                $allocatedGross < 0
-                || $allocatedDiscount < 0
-                || $allocatedSubtotal < 0
-            ) {
-                throw new RuntimeException(
-                    'Nilai hasil alokasi penjualan tidak valid.'
-                );
-            }
-
-            $unitCost = $this->numericValue(
-                $batch['unit_cost'],
-                'Harga pokok batch'
-            );
-
-            // Conditional update mencegah stok menjadi negatif.
-            $updated = $this->db->table('product_batches')
-                ->where('id', (int) $batch['id'])
-                ->where('status', 'available')
-                ->where('quantity_remaining >=', $allocatedBase)
-                ->update([
-                    'quantity_remaining' => round(
-                        $availableBase - $allocatedBase,
-                        3
-                    ),
-                    'updated_at' => $now,
-                ]);
-
-            if (!$updated || $this->db->affectedRows() !== 1) {
-                throw new RuntimeException(
-                    "Gagal memperbarui stok batch ID {$batch['id']}."
-                );
-            }
-
-            $allocatedItem = [
-                'sale_id'           => $saleId,
-                'product_id'        => $productId,
-                'batch_id'          => (int) $batch['id'],
-                'unit_id'           => (int) $item['unit_id'],
-                'conversion_factor' => $conversionFactor,
-                'quantity'          => $allocated,
-                // quantity_base dihitung otomatis oleh database (generated column).
-                'unit_price'        => (float) $item['unit_price'],
-                'discount_amount'   => $allocatedDiscount,
-                'subtotal'          => $allocatedSubtotal,
-                'unit_cost'         => round(
-                    $unitCost * $conversionFactor,
-                    6
-                ),
-                'notes'             => $item['notes'] ?? null,
-                'updated_at'        => $now,
-            ];
-
-            if ($firstAllocation) {
-                $updated = $this->db->table('sale_items')
-                    ->where('id', (int) $item['id'])
-                    ->where('sale_id', $saleId)
-                    ->update($allocatedItem);
+                // Conditional update mencegah stok menjadi negatif.
+                $updated = $this->db->table('product_batches')
+                    ->where('id', (int) $batch['id'])
+                    ->where('status', 'available')
+                    ->where('quantity_remaining >=', $allocatedBase)
+                    ->update([
+                        'quantity_remaining' => round(
+                            $availableBase - $allocatedBase,
+                            3
+                        ),
+                        'updated_at' => $now,
+                    ]);
 
                 if (!$updated || $this->db->affectedRows() !== 1) {
                     throw new RuntimeException(
-                        'Gagal memperbarui item hasil alokasi stok.'
+                        "Gagal memperbarui stok batch ID {$batch['id']}."
                     );
                 }
 
-                $firstAllocation = false;
-            } else {
-                $allocatedItem['created_at'] = $now;
+                $allocatedItem = [
+                    'sale_id'           => $saleId,
+                    'product_id'        => $productId,
+                    'batch_id'          => (int) $batch['id'],
+                    'unit_id'           => (int) $item['unit_id'],
+                    'conversion_factor' => $conversionFactor,
+                    'quantity'          => $allocated,
+                    // quantity_base dihitung otomatis oleh database (generated column).
+                    'unit_price'        => (float) $item['unit_price'],
+                    'discount_amount'   => $allocatedDiscount,
+                    'subtotal'          => $allocatedSubtotal,
+                    'unit_cost'         => round(
+                        $unitCost * $conversionFactor,
+                        6
+                    ),
+                    'notes'             => $item['notes'] ?? null,
+                    'updated_at'        => $now,
+                ];
 
-                $inserted = $this->db->table('sale_items')
-                    ->insert($allocatedItem);
+                if ($firstAllocation) {
+                    $updated = $this->db->table('sale_items')
+                        ->where('id', (int) $item['id'])
+                        ->where('sale_id', $saleId)
+                        ->update($allocatedItem);
 
-                if (!$inserted) {
+                    if (!$updated || $this->db->affectedRows() !== 1) {
+                        throw new RuntimeException(
+                            'Gagal memperbarui item hasil alokasi stok.'
+                        );
+                    }
+
+                    $firstAllocation = false;
+                } else {
+                    $allocatedItem['created_at'] = $now;
+
+                    $inserted = $this->db->table('sale_items')
+                        ->insert($allocatedItem);
+
+                    if (!$inserted) {
+                        throw new RuntimeException(
+                            'Gagal menyimpan item hasil pemecahan batch.'
+                        );
+                    }
+                }
+
+                $movementInserted = $this->db
+                    ->table('stock_movements')
+                    ->insert([
+                        'product_id'     => $productId,
+                        'batch_id'       => (int) $batch['id'],
+                        'movement_date'  => $movementDate,
+                        'movement_type'  => 'out',
+                        'reference_type' => 'sale',
+                        'reference_id'   => $saleId,
+                        'quantity_in'    => 0,
+                        'quantity_out'   => $allocatedBase,
+                        'unit_cost'      => $unitCost,
+                        'notes'          => 'Penjualan POS ' . $sale['sale_number'],
+                        'created_by'     => $userId,
+                        'created_at'     => $now,
+                    ]);
+
+                if (!$movementInserted) {
                     throw new RuntimeException(
-                        'Gagal menyimpan item hasil pemecahan batch.'
+                        'Gagal mencatat pergerakan stok.'
                     );
                 }
-            }
 
-            $movementInserted = $this->db
-                ->table('stock_movements')
-                ->insert([
-                    'product_id'     => $productId,
-                    'batch_id'       => (int) $batch['id'],
-                    'movement_date'  => $movementDate,
-                    'movement_type'  => 'out',
-                    'reference_type' => 'sale',
-                    'reference_id'   => $saleId,
-                    'quantity_in'    => 0,
-                    'quantity_out'   => $allocatedBase,
-                    'unit_cost'      => $unitCost,
-                    'notes'          => 'Penjualan POS ' . $sale['sale_number'],
-                    'created_by'     => $userId,
-                    'created_at'     => $now,
-                ]);
+                $remainingQuantity = round(
+                    $remainingQuantity - $allocated,
+                    3
+                );
 
-            if (!$movementInserted) {
-                throw new RuntimeException(
-                    'Gagal mencatat pergerakan stok.'
+                $remainingGross = round(
+                    $remainingGross - $allocatedGross,
+                    2
+                );
+
+                $remainingDiscount = round(
+                    $remainingDiscount - $allocatedDiscount,
+                    2
                 );
             }
-
-            $remainingQuantity = round(
-                $remainingQuantity - $allocated,
-                3
-            );
-
-            $remainingGross = round(
-                $remainingGross - $allocatedGross,
-                2
-            );
-
-            $remainingDiscount = round(
-                $remainingDiscount - $allocatedDiscount,
-                2
-            );
         }
 
         if ($remainingQuantity > self::EPSILON) {
-            throw new RuntimeException(
-                "Stok produk ID {$productId} tidak mencukupi."
-            );
+            $this->logEvent('stock.insufficient', [
+                'sale_id'    => $saleId,
+                'product_id' => $productId,
+                'short_by'   => $remainingQuantity,
+            ], 'warning');
+
+            throw new InsufficientStockException($productId);
         }
 
         if (
@@ -1636,7 +1844,7 @@ class SalesServiceRefactor
             );
         }
 
-        $now = date('Y-m-d H:i:s');
+        $now = $this->nowString();
         $code = $this->generateCustomerCode();
 
         $inserted = $this->db->table('customers')->insert([
@@ -1728,7 +1936,7 @@ class SalesServiceRefactor
 
         if ($remaining > 0) {
             if (empty($sale['customer_id'])) {
-                throw new RuntimeException(
+                throw new BusinessRuleException(
                     'Pelanggan wajib dipilih untuk transaksi tempo atau piutang.'
                 );
             }
@@ -1745,7 +1953,7 @@ class SalesServiceRefactor
                 FILTER_VALIDATE_BOOLEAN
             )
         ) {
-            throw new RuntimeException(
+            throw new BusinessRuleException(
                 'Pembayaran transfer atau QRIS harus dikonfirmasi kasir.'
             );
         }
@@ -1801,6 +2009,38 @@ class SalesServiceRefactor
             'amount_received' => $amountReceived,
             'change_amount'   => $changeAmount,
         ];
+    }
+
+    /**
+     * Pembulatan pembayaran lunas terhadap total server (toleransi kecil).
+     * Menggantikan normalizePaidRounding/estimateTotalFromData lama:
+     * total tidak lagi dihitung dua kali dari harga klien.
+     */
+    private function applyPaidRounding(array $payment, float $total): array
+    {
+        if (($payment['settlement_mode'] ?? '') !== 'paid') {
+            return $payment;
+        }
+
+        $paid = round(
+            $this->numericValue(
+                $payment['amount'] ?? 0,
+                'Jumlah pembayaran'
+            ),
+            2
+        );
+
+        $delta = abs($paid - $total);
+
+        if (
+            $delta > self::EPSILON
+            && $delta <= self::MAX_PAYMENT_ROUNDING_TOLERANCE
+        ) {
+            $payment['amount'] = $total;
+            $payment['applied_amount'] = $total;
+        }
+
+        return $payment;
     }
 
     private function resolvePaidAmount(
@@ -1922,21 +2162,15 @@ class SalesServiceRefactor
             );
         }
 
-        $now = date('Y-m-d H:i:s');
-
-        $paymentNumber = $this->generateNumber(
-            'customer_payments',
-            'payment_number',
-            'CP'
-        );
-
-        $transactionNumber = $this->generateNumber(
-            'cash_transactions',
-            'transaction_number',
-            'CT'
-        );
+        $now = $this->nowString();
+        $locationCode = $this->resolveLocationCode($userId);
 
         if (!empty($sale['customer_id'])) {
+            $paymentNumber = $this->documentNumbers->next(
+                'customer_payment',
+                $locationCode
+            );
+
             $paymentInserted = $this->db
                 ->table('customer_payments')
                 ->insert([
@@ -1944,7 +2178,7 @@ class SalesServiceRefactor
                     'customer_id'           => (int) $sale['customer_id'],
                     'sale_id'               => (int) $sale['id'],
                     'distribution_order_id' => null,
-                    'payment_date'          => date('Y-m-d'),
+                    'payment_date'          => $this->today(),
                     'amount'                => $amount,
                     'payment_method'        => $method,
                     'reference_number'      => $referenceNumber,
@@ -1959,6 +2193,11 @@ class SalesServiceRefactor
                 );
             }
         }
+
+        $transactionNumber = $this->documentNumbers->next(
+            'cash_transaction',
+            $locationCode
+        );
 
         $cashInserted = $this->db
             ->table('cash_transactions')
@@ -1989,7 +2228,10 @@ class SalesServiceRefactor
     private function generateSaleNumber(): string
     {
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
-            $number = 'POS-' . date('Ymd-His') . '-' . random_int(100000, 999999);
+            $number = 'POS-'
+                . $this->now()->format('Ymd-His')
+                . '-'
+                . random_int(100000, 999999);
 
             $exists = $this->db->table('sales')
                 ->where('sale_number', $number)
@@ -2008,7 +2250,9 @@ class SalesServiceRefactor
     private function generateCustomerCode(): string
     {
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
-            $code = 'TMP' . date('ymd') . random_int(1000, 9999);
+            $code = 'TMP'
+                . $this->now()->format('ymd')
+                . random_int(1000, 9999);
 
             $exists = $this->db->table('customers')
                 ->where('code', $code)
@@ -2042,7 +2286,7 @@ class SalesServiceRefactor
 
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
             $number = $prefix
-                . date('YmdHis')
+                . $this->now()->format('YmdHis')
                 . random_int(100000, 999999);
 
             $exists = $this->db->table($table)
@@ -2060,13 +2304,19 @@ class SalesServiceRefactor
     }
 
     // =========================================================
-    // CHECKOUT HASH / ROUNDING
+    // CHECKOUT HASH
     // =========================================================
 
     private function createCheckoutPayloadHash(
         array $data,
         array $payment
     ): string {
+        // Waktu dari klien bersifat volatil; retry yang sah bisa mengirim
+        // nilai berbeda.
+        foreach (self::HASH_IGNORED_SALE_KEYS as $key) {
+            unset($data[$key]);
+        }
+
         $payload = [
             'sale'    => $this->normalizeHashValue($data),
             'payment' => $this->normalizeHashValue($payment),
@@ -2076,7 +2326,6 @@ class SalesServiceRefactor
             $payload,
             JSON_UNESCAPED_UNICODE
                 | JSON_UNESCAPED_SLASHES
-                | JSON_PRESERVE_ZERO_FRACTION
                 | JSON_THROW_ON_ERROR
         );
 
@@ -2085,26 +2334,49 @@ class SalesServiceRefactor
 
     private function normalizeHashValue(mixed $value): mixed
     {
-        if (!is_array($value)) {
+        if (is_array($value)) {
+            if (array_is_list($value)) {
+                return array_map(
+                    fn ($item) => $this->normalizeHashValue($item),
+                    $value
+                );
+            }
+
+            ksort($value);
+
+            foreach ($value as $key => $item) {
+                $value[$key] = $this->normalizeHashValue($item);
+            }
+
             return $value;
         }
 
-        if (array_is_list($value)) {
-            return array_map(
-                fn ($item) => $this->normalizeHashValue($item),
-                $value
-            );
+        // 10000, 10000.0, "10000", "10000.00" menghasilkan representasi sama.
+        if (is_int($value)) {
+            return (string) $value;
         }
 
-        ksort($value);
+        if (is_float($value)) {
+            return $this->canonicalDecimal(sprintf('%.6F', $value));
+        }
 
-        foreach ($value as $key => $item) {
-            $value[$key] = $this->normalizeHashValue($item);
+        if (is_string($value)) {
+            $trimmed = trim($value);
+
+            return preg_match('/^-?\d+\.\d+$/', $trimmed) === 1
+                ? $this->canonicalDecimal($trimmed)
+                : $trimmed;
         }
 
         return $value;
     }
 
+    private function canonicalDecimal(string $value): string
+    {
+        $value = rtrim(rtrim($value, '0'), '.');
+
+        return ($value === '' || $value === '-') ? '0' : $value;
+    }
 
     // =========================================================
     // DATE NORMALIZATION
@@ -2112,19 +2384,49 @@ class SalesServiceRefactor
 
     private function normalizeDate(mixed $value): string
     {
-        $now = new DateTimeImmutable('now');
+        $now = $this->now();
 
         if ($value === null || trim((string) $value) === '') {
             return $now->format('Y-m-d H:i:s');
         }
 
-        try {
-            $date = new DateTimeImmutable((string) $value);
-        } catch (Throwable) {
+        $text = trim((string) $value);
+        $tz = $now->getTimezone();
+        $date = null;
+
+        $formats = [
+            'Y-m-d H:i:s',
+            'Y-m-d H:i',
+            'Y-m-d\TH:i:s',
+            'Y-m-d\TH:i:s.v',
+            'Y-m-d\TH:i:sp',   // dengan offset atau Z
+            'Y-m-d\TH:i:s.vp',
+        ];
+
+        foreach ($formats as $format) {
+            $candidate = DateTimeImmutable::createFromFormat('!' . $format, $text, $tz);
+            $errors = DateTimeImmutable::getLastErrors();
+
+            if (
+                $candidate !== false
+                && (
+                    $errors === false
+                    || ($errors['warning_count'] === 0 && $errors['error_count'] === 0)
+                )
+            ) {
+                $date = $candidate;
+                break;
+            }
+        }
+
+        if ($date === null) {
             throw new InvalidArgumentException(
-                'Tanggal penjualan tidak valid.'
+                'Format tanggal penjualan tidak valid.'
             );
         }
+
+        // Bandingkan dalam zona waktu aplikasi.
+        $date = $date->setTimezone($tz);
 
         if (
             $date->format('Y-m-d') !== $now->format('Y-m-d')
@@ -2167,7 +2469,7 @@ class SalesServiceRefactor
             );
         }
 
-        $today = new DateTimeImmutable('today');
+        $today = $this->now()->setTime(0, 0, 0);
 
         if ($date < $today) {
             throw new InvalidArgumentException(
@@ -2241,15 +2543,23 @@ class SalesServiceRefactor
         return $number;
     }
 
+    /**
+     * Angka desimal biasa saja: menolak notasi eksponen ("1e3"), heksadesimal,
+     * koma, dan nilai di luar batas.
+     */
     private function numericValue(
         mixed $value,
         string $label
     ): float {
-        if (
-            is_bool($value)
-            || $value === null
-            || !is_numeric($value)
-        ) {
+        if (is_string($value)) {
+            $value = trim($value);
+
+            if (preg_match('/^-?(\d+(\.\d+)?|\.\d+)$/', $value) !== 1) {
+                throw new InvalidArgumentException(
+                    "{$label} harus berupa angka."
+                );
+            }
+        } elseif (!is_int($value) && !is_float($value)) {
             throw new InvalidArgumentException(
                 "{$label} harus berupa angka."
             );
@@ -2257,7 +2567,7 @@ class SalesServiceRefactor
 
         $number = (float) $value;
 
-        if (!is_finite($number)) {
+        if (!is_finite($number) || abs($number) > self::MAX_ABS_VALUE) {
             throw new InvalidArgumentException(
                 "{$label} tidak valid."
             );
@@ -2292,9 +2602,14 @@ class SalesServiceRefactor
     // TRANSACTION MANAGEMENT
     // =========================================================
 
-
+    /**
+     * Menjalankan callback dalam satu transaksi, dengan retry otomatis
+     * untuk deadlock (1213) dan lock wait timeout (1205).
+     * Semua public mutation menggunakan helper ini.
+     */
     private function transactional(callable $callback): mixed
     {
+        // Cegah nested transaction pada instance service yang sama.
         if ($this->transactionStarted) {
             throw new RuntimeException(
                 'Transaksi database sudah aktif pada service ini.'
@@ -2309,14 +2624,13 @@ class SalesServiceRefactor
                     $attempt >= self::MAX_TRANSACTION_ATTEMPTS
                     || !$this->isRetryableDbError($e)
                 ) {
-                    throw $e;
+                    throw $this->sanitizeException($e);
                 }
 
-                log_message(
-                    'warning',
-                    "Transaksi di-retry ({$attempt}) karena deadlock/lock timeout: "
-                    . $e->getMessage()
-                );
+                $this->logEvent('tx.retry', [
+                    'attempt' => $attempt,
+                    'error'   => $e->getMessage(),
+                ], 'warning');
 
                 usleep(random_int(20_000, 80_000) * $attempt);
             }
@@ -2325,8 +2639,17 @@ class SalesServiceRefactor
 
     private function runInTransaction(callable $callback): mixed
     {
+        if ($this->policy->isolationLevel !== null) {
+            // Berlaku untuk transaksi berikutnya saja.
+            $this->db->query(
+                'SET TRANSACTION ISOLATION LEVEL ' . $this->policy->isolationLevel
+            );
+        }
+
         if (!$this->db->transBegin()) {
-            throw new RuntimeException('Gagal memulai transaksi database.');
+            throw new RuntimeException(
+                'Gagal memulai transaksi database.'
+            );
         }
 
         $this->transactionStarted = true;
@@ -2335,11 +2658,15 @@ class SalesServiceRefactor
             $result = $callback();
 
             if ($this->db->transStatus() === false) {
-                throw new RuntimeException('Transaksi database mengalami kegagalan.');
+                throw new RuntimeException(
+                    'Transaksi database mengalami kegagalan.'
+                );
             }
 
             if (!$this->db->transCommit()) {
-                throw new RuntimeException('Gagal melakukan commit transaksi database.');
+                throw new RuntimeException(
+                    'Gagal melakukan commit transaksi database.'
+                );
             }
 
             $this->transactionStarted = false;
@@ -2359,11 +2686,39 @@ class SalesServiceRefactor
             if (in_array((int) $x->getCode(), [1213, 1205], true)) {
                 return true;
             }
+
+            $message = strtolower($x->getMessage());
+
+            if (
+                str_contains($message, 'deadlock found')
+                || str_contains($message, 'lock wait timeout exceeded')
+            ) {
+                return true;
+            }
         }
 
         return false;
     }
 
+    /**
+     * Error DB mentah tidak boleh sampai ke klien; detail masuk log saja.
+     */
+    private function sanitizeException(Throwable $e): Throwable
+    {
+        if ($e instanceof DatabaseException) {
+            $this->logEvent('db.error', [
+                'error' => $e->getMessage(),
+            ], 'error');
+
+            return new RuntimeException(
+                'Terjadi kesalahan pada database. Silakan coba lagi.',
+                0,
+                $e
+            );
+        }
+
+        return $e;
+    }
 
     private function rollbackTransaction(): void
     {
@@ -2376,5 +2731,46 @@ class SalesServiceRefactor
         } finally {
             $this->transactionStarted = false;
         }
+    }
+
+    // =========================================================
+    // MAINTENANCE (dipanggil dari job terjadwal)
+    // =========================================================
+
+    /**
+     * Batalkan reservasi nomor yang menggantung melebihi TTL.
+     */
+    public function abandonStaleReservations(): int
+    {
+        return $this->saleNumberService->abandonStale(
+            $this->policy->reservationTtlHours
+        );
+    }
+
+    /**
+     * Hapus kunci idempotensi lama yang sudah terikat ke transaksi.
+     */
+    public function purgeOldSyncRequests(): int
+    {
+        $cutoff = $this->now()
+            ->modify('-' . max(1, $this->policy->syncRequestRetentionDays) . ' days')
+            ->format('Y-m-d H:i:s');
+
+        $total = 0;
+
+        do {
+            $this->db->query(
+                'DELETE FROM sale_sync_requests
+                 WHERE sale_id IS NOT NULL
+                   AND created_at < ?
+                 LIMIT 1000',
+                [$cutoff]
+            );
+
+            $deleted = (int) $this->db->affectedRows();
+            $total += $deleted;
+        } while ($deleted === 1000);
+
+        return $total;
     }
 }
