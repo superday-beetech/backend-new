@@ -5,35 +5,48 @@ declare(strict_types=1);
 namespace Modules\Sales\Controllers\API\V1;
 
 use App\Core\ApiController;
+use App\Enum\ApiErrorCode;
 use CodeIgniter\HTTP\RequestInterface;
 use CodeIgniter\HTTP\ResponseInterface;
-use Modules\Sales\Services\SalesService;
 use InvalidArgumentException;
+use Modules\Sales\Services\SalesService;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
+use DomainException;
 
 class SalesApiController extends ApiController
 {
     protected SalesService $salesService;
 
-    private const SETTLEMENT_MODES = ['paid', 'partial', 'receivable'];
+    private const SETTLEMENT_MODES = [
+        'paid',
+        'partial',
+        'receivable',
+    ];
 
-    private const PAYMENT_METHODS = ['cash', 'transfer', 'qris', 'debit', 'credit', 'other'];
+    private const PAYMENT_METHODS = [
+        'cash',
+        'transfer',
+        'qris',
+        'debit',
+        'credit',
+        'other',
+    ];
 
-    private const IDEMPOTENCY_TTL = 3600; // 1 jam
-
-    public function initController(RequestInterface $request, ResponseInterface $response, LoggerInterface $logger)
-    {
+    public function initController(
+        RequestInterface $request,
+        ResponseInterface $response,
+        LoggerInterface $logger
+    ) {
         parent::initController($request, $response, $logger);
 
         $this->salesService = new SalesService();
     }
 
     // =========================================================
-    // GET /api/v1/pharmacy/sales-api
+    // GET /api/v1/sales/sales-api
     // =========================================================
-
     public function index()
     {
         try {
@@ -44,110 +57,186 @@ class SalesApiController extends ApiController
                 'status'   => $this->request->getGet('status'),
             ]);
 
-            return $this->successResponse($result, 'Data penjualan berhasil dimuat.');
+            return $this->apiOk(
+                $result,
+                'Data penjualan berhasil dimuat.'
+            );
         } catch (Throwable $e) {
             $this->logError('index', $e);
 
-            return $this->errorResponse('Gagal memuat data penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Gagal memuat data penjualan.'
+            );
         }
     }
 
     // =========================================================
-    // GET /api/v1/pharmacy/sales-api/{id}
+    // GET /api/v1/sales/sales-api/{id}
     // =========================================================
-
     public function show($id = null)
     {
         $saleId = $this->normalizeId($id);
 
-        if ($saleId < 1) {
-            return $this->errorResponse('ID penjualan tidak valid.', 400);
+        if ($saleId === null) {
+            return $this->apiFail(
+                ApiErrorCode::INVALID_ID,
+                'ID penjualan tidak valid.'
+            );
         }
 
         try {
             $sale = $this->salesService->getSaleDetail($saleId);
 
             if (!$sale) {
-                return $this->errorResponse('Data penjualan tidak ditemukan.', 404);
+                return $this->apiFail(
+                    ApiErrorCode::NOT_FOUND,
+                    'Data penjualan tidak ditemukan.'
+                );
             }
 
-            return $this->successResponse($sale, 'Detail penjualan berhasil dimuat.');
+            return $this->apiOk(
+                $sale,
+                'Detail penjualan berhasil dimuat.'
+            );
         } catch (Throwable $e) {
-            $this->logError('show', $e, ['sale_id' => $saleId]);
+            $this->logError('show', $e, [
+                'sale_id' => $saleId,
+            ]);
 
-            return $this->errorResponse('Gagal memuat detail penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Gagal memuat detail penjualan.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api
+    // POST /api/v1/sales/sales-api
     // =========================================================
-
     public function create()
     {
         $userId = $this->requireAuth();
+
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
+            return $this->unauthenticatedResponse();
         }
 
-        $data = $this->parseJsonBody();
-        if ($data === null) {
-            return $this->errorResponse('Format request tidak valid.', 400);
+        $data = $this->getRequestData();
+
+        if (!is_array($data)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Format request tidak valid.'
+            );
         }
 
-        // Validasi awal items
-        if (!is_array($data['items'] ?? null) || count($data['items']) === 0) {
-            return $this->errorResponse('Minimal satu item diperlukan.', 422);
+        if (
+            !isset($data['items'])
+            || !is_array($data['items'])
+            || $data['items'] === []
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                'Minimal satu item diperlukan.'
+            );
         }
 
         try {
-            $saleId = $this->salesService->createDraft($data, $userId);
+            $saleId = $this->salesService->createDraft(
+                $data,
+                $userId
+            );
+
             $sale = $this->salesService->getSaleDetail($saleId);
 
-            return $this->successResponse($sale, 'Draft penjualan berhasil dibuat.', 201);
+            if (!$sale) {
+                $this->logError(
+                    'create.detail',
+                    new RuntimeException(
+                        'Draft berhasil dibuat tetapi detail tidak ditemukan.'
+                    ),
+                    ['sale_id' => $saleId]
+                );
+
+                return $this->apiFail(
+                    ApiErrorCode::INTERNAL_SERVER_ERROR,
+                    'Draft berhasil diproses tetapi detail gagal dimuat.'
+                );
+            }
+
+            return $this->apiOk(
+                $sale,
+                'Draft penjualan berhasil dibuat.',
+                201
+            );
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
             $this->logError('create', $e);
 
-            return $this->errorResponse('Terjadi kesalahan saat membuat penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat membuat penjualan.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api/checkout
+    // POST /api/v1/sales/sales-api/checkout
     // =========================================================
-
     public function checkout()
     {
         $userId = $this->requireAuth();
 
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
+            return $this->unauthenticatedResponse();
         }
 
-        $data = $this->parseJsonBody();
+        $data = $this->getRequestData();
 
-        if ($data === null) {
-            return $this->errorResponse('Format request tidak valid.', 400);
+        if (!is_array($data)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Format request tidak valid.'
+            );
         }
 
         if (!is_array($data['payment'] ?? null)) {
-            return $this->errorResponse('Data pembayaran tidak valid.', 400);
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Data pembayaran tidak valid.'
+            );
         }
 
         $idempotencyKey = $this->getIdempotencyKey();
 
         if ($idempotencyKey === null) {
-            return $this->errorResponse('Idempotency-Key wajib dikirim.', 400);
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Idempotency-Key wajib dikirim.'
+            );
         }
 
         if (strlen($idempotencyKey) > 128) {
-            return $this->errorResponse('Idempotency-Key maksimal 128 karakter.', 400);
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Idempotency-Key maksimal 128 karakter.'
+            );
         }
 
         try {
-            $payment = $this->paymentFromRequest($data['payment']);
+            $payment = $this->paymentFromRequest(
+                $data['payment']
+            );
 
             $saleId = $this->salesService->checkout(
                 $data,
@@ -159,229 +248,463 @@ class SalesApiController extends ApiController
             $sale = $this->salesService->getSaleDetail($saleId);
 
             if (!$sale) {
-                return $this->errorResponse(
-                    'Transaksi berhasil diproses tetapi detail tidak ditemukan.',
-                    500
+                $this->logError(
+                    'checkout.detail',
+                    new RuntimeException(
+                        'Checkout berhasil tetapi detail tidak ditemukan.'
+                    ),
+                    ['sale_id' => $saleId]
+                );
+
+                return $this->apiFail(
+                    ApiErrorCode::INTERNAL_SERVER_ERROR,
+                    'Transaksi telah diproses tetapi detail gagal dimuat. Gunakan Idempotency-Key yang sama untuk mengulangi request.'
                 );
             }
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $sale,
                 'Penjualan berhasil diselesaikan.',
                 201
             );
-        } catch (\DomainException $e) {
-            return $this->errorResponse($e->getMessage(), 409);
-        } catch (InvalidArgumentException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
-        } catch (RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
-        } catch (Throwable $e) {
-            $this->logError('checkout', $e);
-
-            return $this->errorResponse(
-                'Terjadi kesalahan saat menyelesaikan penjualan.',
-                500
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
             );
-        }
-    }
-
-    public function checkoutOld()
-    {
-        $userId = $this->requireAuth();
-        if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
-        }
-
-        $data = $this->parseJsonBody();
-        if ($data === null) {
-            return $this->errorResponse('Format request tidak valid.', 400);
-        }
-
-        if (!is_array($data['payment'] ?? null)) {
-            return $this->errorResponse('Data pembayaran tidak valid.', 400);
-        }
-
-        $idempotencyKey = $this->getIdempotencyKey();
-        if ($idempotencyKey !== null) {
-            $cached = cache("checkout:{$userId}:{$idempotencyKey}");
-            if ($cached !== null) {
-                return $this->successResponse($cached, 'Penjualan berhasil diselesaikan.', 201);
-            }
-        }
-
-        try {
-            $payment = $this->paymentFromRequest($data['payment']);
-            if ($idempotencyKey === null) {
-                return $this->errorResponse(
-                    'Idempotency-Key wajib diisi.',
-                    400
-                );
-            }
-            $saleId = $this->salesService->checkout(
-                $data,
-                $payment,
-                $userId,
-                $idempotencyKey
-            );
-            $sale = $this->salesService->getSaleDetail($saleId);
-
-            if ($idempotencyKey !== null) {
-                cache()->save("checkout:{$userId}:{$idempotencyKey}", $sale, self::IDEMPOTENCY_TTL);
-            }
-
-            return $this->successResponse($sale, 'Penjualan berhasil diselesaikan.', 201);
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
             $this->logError('checkout', $e);
 
-            return $this->errorResponse('Terjadi kesalahan saat menyelesaikan penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat menyelesaikan penjualan.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api/{id}/post
+    // GET/POST generate number (existing endpoint)
     // =========================================================
-
-    public function post(int $id)
+    public function generateNumber()
     {
         $userId = $this->requireAuth();
+
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
-        }
-
-        if ($id < 1) {
-            return $this->errorResponse('ID penjualan tidak valid.', 400);
-        }
-
-        $data = $this->parseJsonBody();
-        if ($data === null) {
-            return $this->errorResponse('Format request tidak valid.', 400);
-        }
-
-        $idempotencyKey = $this->getIdempotencyKey();
-        if ($idempotencyKey !== null) {
-            $cached = cache("post:{$userId}:{$id}:{$idempotencyKey}");
-            if ($cached !== null) {
-                return $this->successResponse($cached, 'Penjualan berhasil diposting.');
-            }
+            return $this->unauthenticatedResponse();
         }
 
         try {
-            // Dukung dua format: flat (dari FE saat ini) atau nested `payment`.
-            $paymentData = is_array($data['payment'] ?? null) ? $data['payment'] : $data;
+            $saleNumber = $this->salesService->previewSaleNumber();
+
+            return $this->apiOk(
+                ['sale_number' => $saleNumber],
+                'Nomor transaksi berhasil dibuat.'
+            );
+        } catch (Throwable $e) {
+            $this->logError('generateNumber', $e);
+
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Gagal membuat nomor transaksi.'
+            );
+        }
+    }
+
+    // =========================================================
+    // POST /api/v1/sales/sales-api/reserve-number
+    // =========================================================
+
+    public function reserveNumber()
+    {
+        $userId = $this->requireAuth();
+
+        if ($userId < 1) {
+            return $this->unauthenticatedResponse();
+        }
+
+        $data = $this->getRequestData();
+
+        if (!is_array($data)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Format request tidak valid.'
+            );
+        }
+
+        $reservationKey = trim(
+            (string) ($data['reservation_key'] ?? '')
+        );
+
+        $manualNumber = isset($data['sale_number'])
+            ? trim((string) $data['sale_number'])
+            : null;
+
+        if ($reservationKey === '') {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                'Reservation key wajib dikirim.'
+            );
+        }
+
+        if (strlen($reservationKey) > 128) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                'Reservation key maksimal 128 karakter.'
+            );
+        }
+
+        // String kosong diperlakukan sebagai tidak mengirim nomor manual.
+        if ($manualNumber === '') {
+            $manualNumber = null;
+        }
+
+        if ($manualNumber !== null && strlen($manualNumber) > 100) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                'Nomor transaksi terlalu panjang.'
+            );
+        }
+
+        try {
+            $reservation = $this->salesService->reserveSaleNumber(
+                $reservationKey,
+                $userId,
+                $manualNumber
+            );
+
+            return $this->apiOk(
+                $reservation,
+                'Nomor transaksi berhasil direservasi.'
+            );
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
+        } catch (InvalidArgumentException $e) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
+        } catch (RuntimeException $e) {
+            // Kesalahan runtime tidak otomatis berarti konflik bisnis.
+            $this->logError('reserveNumber', $e);
+
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Gagal memproses reservasi nomor transaksi.'
+            );
+        } catch (Throwable $e) {
+            $this->logError('reserveNumber', $e);
+
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan internal saat reservasi nomor transaksi.'
+            );
+        }
+    }
+
+    /*  public function reserveNumber()
+     {
+         $userId = $this->requireAuth();
+
+         if ($userId < 1) {
+             return $this->unauthenticatedResponse();
+         }
+
+         $data = $this->getRequestData();
+
+         if (!is_array($data)) {
+             return $this->apiFail(
+                 ApiErrorCode::BAD_REQUEST,
+                 'Format request tidak valid.'
+             );
+         }
+
+         $reservationKey = trim(
+             (string) ($data['reservation_key'] ?? '')
+         );
+
+         $manualNumber = isset($data['sale_number'])
+             ? trim((string) $data['sale_number'])
+             : null;
+
+         if ($reservationKey === '') {
+             return $this->apiFail(
+                 ApiErrorCode::VALIDATION_ERROR,
+                 'Reservation key wajib dikirim.'
+             );
+         }
+
+         try {
+             $reservation = $this->salesService->reserveSaleNumber(
+                 $reservationKey,
+                 $userId,
+                 $manualNumber
+             );
+
+             return $this->apiOk(
+                 $reservation,
+                 'Nomor transaksi berhasil direservasi.'
+             );
+         } catch (DomainException $e) {
+             return $this->apiFail(
+                 ApiErrorCode::CONFLICT,
+                 $e->getMessage()
+             );
+         } catch (InvalidArgumentException $e) {
+             return $this->apiFail(
+                 ApiErrorCode::VALIDATION_ERROR,
+                 $e->getMessage()
+             );
+         } catch (RuntimeException $e) {
+             $this->logError('reserveNumber', $e);
+
+             return $this->apiFail(
+                 ApiErrorCode::CONFLICT,
+                 $e->getMessage()
+             );
+         } catch (Throwable $e) {
+             $this->logError('reserveNumber', $e);
+
+             return $this->apiFail(
+                 ApiErrorCode::INTERNAL_SERVER_ERROR,
+                 'Terjadi kesalahan internal saat reservasi nomor transaksi.'
+             );
+         }
+     } */
+
+    // =========================================================
+    // POST /api/v1/sales/sales-api/{id}/post
+    // =========================================================
+    public function post($id = null)
+    {
+        $userId = $this->requireAuth();
+
+        if ($userId < 1) {
+            return $this->unauthenticatedResponse();
+        }
+
+        $saleId = $this->normalizeId($id);
+
+        if ($saleId === null) {
+            return $this->invalidIdResponse();
+        }
+
+        $data = $this->getRequestData();
+
+        if (!is_array($data)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Format request tidak valid.'
+            );
+        }
+
+        try {
+            $paymentData = is_array($data['payment'] ?? null)
+                ? $data['payment']
+                : $data;
+
             $payment = $this->paymentFromRequest($paymentData);
 
-            $this->salesService->postSale($id, $payment, $userId);
-            $sale = $this->salesService->getSaleDetail($id);
+            $this->salesService->postSale(
+                $saleId,
+                $payment,
+                $userId
+            );
 
-            if ($idempotencyKey !== null) {
-                cache()->save("post:{$userId}:{$id}:{$idempotencyKey}", $sale, self::IDEMPOTENCY_TTL);
+            $sale = $this->salesService->getSaleDetail($saleId);
+
+            if (!$sale) {
+                return $this->apiFail(
+                    ApiErrorCode::INTERNAL_SERVER_ERROR,
+                    'Penjualan berhasil diposting tetapi detail gagal dimuat.'
+                );
             }
 
-            return $this->successResponse($sale, 'Penjualan berhasil diposting.');
+            return $this->apiOk(
+                $sale,
+                'Penjualan berhasil diposting.'
+            );
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
-            $this->logError('post', $e, ['sale_id' => $id]);
+            $this->logError('post', $e, [
+                'sale_id' => $saleId,
+            ]);
 
-            return $this->errorResponse('Terjadi kesalahan saat memposting penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat memposting penjualan.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api/{id}/hold
+    // POST /api/v1/sales/sales-api/{id}/hold
     // =========================================================
-
-    public function hold(int $id)
+    public function hold($id = null)
     {
         $userId = $this->requireAuth();
+
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
+            return $this->unauthenticatedResponse();
         }
 
-        if ($id < 1) {
-            return $this->errorResponse('ID penjualan tidak valid.', 400);
+        $saleId = $this->normalizeId($id);
+
+        if ($saleId === null) {
+            return $this->invalidIdResponse();
         }
 
         try {
-            $this->salesService->holdSale($id, $userId);
+            $this->salesService->holdSale($saleId, $userId);
 
-            return $this->successResponse(
-                $this->salesService->getSaleDetail($id),
+            $sale = $this->salesService->getSaleDetail($saleId);
+
+            return $this->apiOk(
+                $sale,
                 'Transaksi berhasil ditahan.'
             );
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
-            $this->logError('hold', $e, ['sale_id' => $id]);
+            $this->logError('hold', $e, [
+                'sale_id' => $saleId,
+            ]);
 
-            return $this->errorResponse('Terjadi kesalahan saat menahan transaksi.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat menahan transaksi.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api/resume/{id}
+    // POST /api/v1/sales/sales-api/resume/{id}
     // =========================================================
-
-    public function resume(int $id)
+    public function resume($id = null)
     {
         $userId = $this->requireAuth();
+
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
+            return $this->unauthenticatedResponse();
         }
 
-        if ($id < 1) {
-            return $this->errorResponse('ID penjualan tidak valid.', 400);
+        $saleId = $this->normalizeId($id);
+
+        if ($saleId === null) {
+            return $this->invalidIdResponse();
         }
 
         try {
-            $this->salesService->resumeSale($id, $userId);
+            $this->salesService->resumeSale($saleId, $userId);
 
-            return $this->successResponse(
-                $this->salesService->getSaleDetail($id),
+            $sale = $this->salesService->getSaleDetail($saleId);
+
+            return $this->apiOk(
+                $sale,
                 'Transaksi berhasil dilanjutkan.'
             );
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
-            $this->logError('resume', $e, ['sale_id' => $id]);
+            $this->logError('resume', $e, [
+                'sale_id' => $saleId,
+            ]);
 
-            return $this->errorResponse('Terjadi kesalahan saat melanjutkan transaksi.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat melanjutkan transaksi.'
+            );
         }
     }
 
     // =========================================================
-    // POST /api/v1/pharmacy/sales-api/{id}/cancel
+    // POST /api/v1/sales/sales-api/{id}/cancel
     // =========================================================
-
-    public function cancel(int $id)
+    public function cancel($id = null)
     {
         $userId = $this->requireAuth();
+
         if ($userId < 1) {
-            return $this->errorResponse('User tidak terautentikasi.', 401);
+            return $this->unauthenticatedResponse();
         }
 
-        if ($id < 1) {
-            return $this->errorResponse('ID penjualan tidak valid.', 400);
+        $saleId = $this->normalizeId($id);
+
+        if ($saleId === null) {
+            return $this->invalidIdResponse();
         }
 
-        $restoreHeld = filter_var($this->request->getGet('restore_held') ?? '0', FILTER_VALIDATE_BOOLEAN);
+        $restoreHeld = filter_var(
+            $this->request->getGet('restore_held') ?? '0',
+            FILTER_VALIDATE_BOOLEAN
+        );
 
         try {
-            $this->salesService->cancelSale($id, $userId, $restoreHeld);
+            $this->salesService->cancelSale(
+                $saleId,
+                $userId,
+                $restoreHeld
+            );
 
-            return $this->successResponse(
-                $this->salesService->getSaleDetail($id),
-                $restoreHeld ? 'Transaksi dikembalikan ke daftar tertahan.' : 'Transaksi berhasil dibatalkan.'
+            $sale = $this->salesService->getSaleDetail($saleId);
+
+            $message = $restoreHeld
+                ? 'Transaksi dikembalikan ke daftar tertahan.'
+                : 'Transaksi berhasil dibatalkan.';
+
+            return $this->apiOk($sale, $message);
+        } catch (DomainException $e) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
             );
         } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->errorResponse($e->getMessage(), 422);
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
         } catch (Throwable $e) {
-            $this->logError('cancel', $e, ['sale_id' => $id, 'restore_held' => $restoreHeld]);
+            $this->logError('cancel', $e, [
+                'sale_id'     => $saleId,
+                'restore_held' => $restoreHeld,
+            ]);
 
-            return $this->errorResponse('Terjadi kesalahan saat membatalkan penjualan.', 500);
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Terjadi kesalahan saat membatalkan penjualan.'
+            );
         }
     }
 
@@ -394,55 +717,79 @@ class SalesApiController extends ApiController
         return (int) (auth()->id() ?? 0);
     }
 
-    private function normalizeId(mixed $id): int
+    private function unauthenticatedResponse()
     {
-        if (!is_numeric($id)) {
-            return 0;
-        }
-
-        return max(0, (int) $id);
+        return $this->apiFail(
+            ApiErrorCode::UNAUTHENTICATED,
+            'User tidak terautentikasi.'
+        );
     }
 
-    private function parseJsonBody(): ?array
+    private function invalidIdResponse()
     {
-        try {
-            $data = $this->request->getJSON(true);
+        return $this->apiFail(
+            ApiErrorCode::INVALID_ID,
+            'ID penjualan tidak valid.'
+        );
+    }
 
-            return is_array($data) ? $data : null;
-        } catch (Throwable) {
+    /**
+     * Hanya menerima bilangan bulat positif.
+     * Menolak desimal, notasi eksponen, nol, dan angka di luar batas integer.
+     */
+    private function normalizeId(mixed $id): ?int
+    {
+        if (is_int($id)) {
+            return $id > 0 ? $id : null;
+        }
+
+        if (!is_string($id) && !is_numeric($id)) {
             return null;
         }
+
+        $value = trim((string) $id);
+
+        if ($value === '' || !preg_match('/^[1-9][0-9]*$/D', $value)) {
+            return null;
+        }
+
+        $validated = filter_var(
+            $value,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        return $validated === false ? null : $validated;
     }
-
-    /* private function getIdempotencyKey(): ?string
-    {
-        $key = trim($this->request->getHeaderLine('Idempotency-Key'));
-
-        return $key === '' ? null : substr($key, 0, 128);
-    } */
 
     private function getIdempotencyKey(): ?string
     {
-        $key = trim($this->request->getHeaderLine('Idempotency-Key'));
+        $key = trim(
+            $this->request->getHeaderLine('Idempotency-Key')
+        );
 
         return $key === '' ? null : $key;
     }
-    /**
-     * Normalisasi payment payload.
-     *
-     * FE mengirim `applied_amount` dan `amount` — keduanya dipertahankan
-     * agar konsisten dengan SalesService. `settlement_mode` wajib valid.
-     */
+
     private function paymentFromRequest(array $data): array
     {
-        $settlementMode = trim((string) ($data['settlement_mode'] ?? ''));
+        $settlementMode = trim(
+            (string) ($data['settlement_mode'] ?? '')
+        );
 
         if (!in_array($settlementMode, self::SETTLEMENT_MODES, true)) {
-            throw new InvalidArgumentException('Mode pembayaran tidak valid.');
+            throw new InvalidArgumentException(
+                'Mode pembayaran tidak valid.'
+            );
         }
 
-        $appliedAmount = $data['applied_amount'] ?? $data['amount'] ?? 0;
-        $amountReceived = $data['amount_received'] ?? $appliedAmount;
+        $appliedAmount = $data['applied_amount']
+            ?? $data['amount']
+            ?? 0;
+
+        $amountReceived = $data['amount_received']
+            ?? $appliedAmount;
+
         $changeAmount = $data['change_amount'] ?? 0;
 
         $paymentMethod = $data['payment_method'] ?? null;
@@ -451,7 +798,9 @@ class SalesApiController extends ApiController
             $paymentMethod = trim((string) $paymentMethod);
 
             if (!in_array($paymentMethod, self::PAYMENT_METHODS, true)) {
-                throw new InvalidArgumentException('Metode pembayaran tidak valid.');
+                throw new InvalidArgumentException(
+                    'Metode pembayaran tidak valid.'
+                );
             }
         }
 
@@ -462,13 +811,56 @@ class SalesApiController extends ApiController
             'amount_received'   => $amountReceived,
             'change_amount'     => $changeAmount,
             'payment_method'    => $paymentMethod,
-            'reference_number'  => $this->nullableString($data['reference_number'] ?? null),
-            'due_date'          => $this->nullableString($data['due_date'] ?? null),
-            'payment_confirmed' => (bool) ($data['payment_confirmed'] ?? false),
-            'buyer_name'        => $this->nullableString($data['buyer_name'] ?? null),
-            'buyer_phone'       => $this->nullableString($data['buyer_phone'] ?? null),
-            'collateral_note'   => $this->nullableString($data['collateral_note'] ?? null),
+            'reference_number'  => $this->nullableString(
+                $data['reference_number'] ?? null
+            ),
+            'due_date'          => $this->nullableString(
+                $data['due_date'] ?? null
+            ),
+            'payment_confirmed' => $this->normalizeBoolean(
+                $data['payment_confirmed'] ?? false
+            ),
+            'buyer_name'        => $this->nullableString(
+                $data['buyer_name'] ?? null
+            ),
+            'buyer_phone'       => $this->nullableString(
+                $data['buyer_phone'] ?? null
+            ),
+            'collateral_note'   => $this->nullableString(
+                $data['collateral_note'] ?? null
+            ),
         ];
+    }
+
+    /**
+     * Konversi boolean yang ketat.
+     * String "false" tidak boleh berubah menjadi true.
+     */
+    private function normalizeBoolean(mixed $value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) && ($value === 0 || $value === 1)) {
+            return $value === 1;
+        }
+
+        if (is_string($value)) {
+            $normalized = strtolower(trim($value));
+
+            if (in_array($normalized, ['1', 'true', 'yes', 'on'], true)) {
+                return true;
+            }
+
+            if (in_array($normalized, ['0', 'false', 'no', 'off', ''], true)) {
+                return false;
+            }
+        }
+
+        throw new InvalidArgumentException(
+            'Nilai payment_confirmed harus berupa boolean.'
+        );
     }
 
     private function nullableString(mixed $value): ?string
@@ -477,24 +869,39 @@ class SalesApiController extends ApiController
             return null;
         }
 
+        if (!is_scalar($value)) {
+            throw new InvalidArgumentException(
+                'Format nilai teks tidak valid.'
+            );
+        }
+
         $value = trim((string) $value);
 
         return $value === '' ? null : $value;
     }
 
-    private function logError(string $action, Throwable $e, array $context = []): void
-    {
-        $requestId = $this->request->getHeaderLine('X-Request-Id') ?: uniqid('req_', true);
+    private function logError(
+        string $action,
+        Throwable $e,
+        array $context = []
+    ): void {
+        $requestId = $this->request->getHeaderLine('X-Request-Id');
 
-        $payload = json_encode([
-            'controller' => 'SalesApiController',
-            'action'     => $action,
-            'request_id' => $requestId,
-            'context'    => $context,
-            'message'    => $e->getMessage(),
-            'class'      => get_class($e),
+        if ($requestId === '') {
+            $requestId = bin2hex(random_bytes(8));
+        }
+
+        log_message('error', '[SalesApiController] {payload}', [
+            'payload' => json_encode([
+                'controller' => self::class,
+                'action'     => $action,
+                'request_id' => $requestId,
+                'context'    => $context,
+                'message'    => $e->getMessage(),
+                'class'      => get_class($e),
+                'file'       => $e->getFile(),
+                'line'       => $e->getLine(),
+            ], JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR),
         ]);
-
-        log_message('error', '[SalesApiController] ' . $payload);
     }
 }
