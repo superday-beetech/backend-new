@@ -1,0 +1,580 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Modules\Sales\Services;
+
+use CodeIgniter\Database\BaseConnection;
+use InvalidArgumentException;
+use Modules\Core\Services\DocumentNumberService;
+use Modules\Sales\Exceptions\BusinessRuleException;
+use Modules\Sales\Exceptions\ConflictException;
+use Modules\Sales\Exceptions\SaleAccessDeniedException;
+use RuntimeException;
+use Throwable;
+
+final class SaleNumberServiceRefactor
+{
+    private const MAX_ALLOCATION_ATTEMPTS = 1000;
+    private const MAX_RESERVE_ATTEMPTS = 3;
+
+    // Maks. teoritis: prefix 10 + lokasi 20 + tanggal 8 + urut 6 + 3 tanda hubung = 47.
+    // Pastikan kolom sales.sale_number dan sales_number_reservations.sale_number >= VARCHAR(50).
+    private const MAX_NUMBER_LENGTH = 50;
+
+    private readonly DocumentNumberService $documentNumberService;
+
+    public function __construct(
+        private readonly BaseConnection $db,
+        private readonly ?string $isolationLevel = null,
+        private readonly int $maxActiveReservations = 20
+    ) {
+        if (!in_array($isolationLevel, [null, 'READ COMMITTED', 'REPEATABLE READ'], true)) {
+            throw new InvalidArgumentException('Isolation level tidak valid.');
+        }
+
+        $this->documentNumberService = new DocumentNumberService($db);
+    }
+
+    // =========================================================
+    // RESERVE
+    // =========================================================
+
+    /**
+     * Reserve a number for one POS transaction session.
+     *
+     * Same reservation_key always refers to the same reservation.
+     * Aman terhadap request kembar (double tap / retry): deadlock dan
+     * duplicate key diulang sehingga baris yang sudah ada dikembalikan.
+     */
+    public function reserve(
+        string $reservationKey,
+        int $userId,
+        ?string $manualNumber,
+        string $locationCode
+    ): array {
+        $reservationKey = trim($reservationKey);
+
+        $manualNumber = $manualNumber !== null
+            ? trim($manualNumber)
+            : null;
+
+        $locationCode = $this->normalizeLocationCode($locationCode);
+
+        $this->validateReservationKey($reservationKey);
+
+        if ($userId < 1) {
+            throw new InvalidArgumentException('User tidak valid.');
+        }
+
+        if ($manualNumber === '') {
+            $manualNumber = null;
+        }
+
+        if ($manualNumber !== null) {
+            $this->validateManualNumber($manualNumber);
+        }
+
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                return $this->reserveOnce(
+                    $reservationKey,
+                    $userId,
+                    $manualNumber,
+                    $locationCode
+                );
+            } catch (Throwable $e) {
+                if (
+                    $attempt >= self::MAX_RESERVE_ATTEMPTS
+                    || !$this->isRetryableConflict($e)
+                ) {
+                    throw $e;
+                }
+
+                usleep(random_int(20_000, 80_000) * $attempt);
+            }
+        }
+    }
+
+    private function reserveOnce(
+        string $reservationKey,
+        int $userId,
+        ?string $manualNumber,
+        string $locationCode
+    ): array {
+        $this->begin();
+
+        try {
+            $existing = $this->db->query(
+                'SELECT *
+                 FROM sales_number_reservations
+                 WHERE reservation_key = ?
+                 FOR UPDATE',
+                [$reservationKey]
+            )->getRowArray();
+
+            if ($existing !== null) {
+                if ((int) $existing['user_id'] !== $userId) {
+                    throw new SaleAccessDeniedException(
+                        'Reservasi nomor tidak dimiliki pengguna ini.'
+                    );
+                }
+
+                if (
+                    $manualNumber !== null
+                    && $existing['sale_number'] !== $manualNumber
+                ) {
+                    throw new ConflictException(
+                        'Nomor transaksi pada reservasi tidak dapat diganti.'
+                    );
+                }
+
+                if ($existing['status'] === 'abandoned') {
+                    throw new ConflictException(
+                        'Reservasi nomor sudah dibatalkan dan tidak dapat digunakan kembali.'
+                    );
+                }
+
+                if (
+                    strtoupper((string) $existing['location_code'])
+                    !== $locationCode
+                ) {
+                    throw new ConflictException(
+                        'Konteks lokasi berubah. Silakan buat transaksi baru.'
+                    );
+                }
+
+                if (!in_array(
+                    $existing['status'],
+                    ['reserved', 'consumed'],
+                    true
+                )) {
+                    throw new ConflictException(
+                        'Status reservasi nomor tidak valid.'
+                    );
+                }
+
+                $this->commit();
+
+                return [
+                    'sale_number'     => $existing['sale_number'],
+                    'reservation_key' => $reservationKey,
+                    'status'          => $existing['status'],
+                    'sale_id'         => $existing['sale_id'] !== null
+                        ? (int) $existing['sale_id']
+                        : null,
+                ];
+            }
+
+            // Batas reservasi aktif per pengguna (mencegah penghabisan nomor harian).
+            $active = (int) ($this->db->query(
+                "SELECT COUNT(*) AS c
+                 FROM sales_number_reservations
+                 WHERE user_id = ?
+                   AND status = 'reserved'",
+                [$userId]
+            )->getRowArray()['c'] ?? 0);
+
+            if ($active >= $this->maxActiveReservations) {
+                throw new BusinessRuleException(
+                    'Terlalu banyak reservasi nomor yang belum dipakai. '
+                    . 'Selesaikan atau batalkan transaksi yang sedang berjalan.'
+                );
+            }
+
+            if ($manualNumber !== null) {
+                $number = $manualNumber;
+
+                $this->assertNumberAvailable($number);
+            } else {
+                $number = $this->allocateNextNumber($locationCode);
+            }
+
+            $now = date('Y-m-d H:i:s');
+
+            $inserted = $this->db->table('sales_number_reservations')->insert([
+                'reservation_key' => $reservationKey,
+                'sale_number'     => $number,
+                'user_id'         => $userId,
+                'location_code'   => $locationCode,
+                'sale_id'         => null,
+                'status'          => 'reserved',
+                'created_at'      => $now,
+                'updated_at'      => $now,
+            ]);
+
+            if (!$inserted) {
+                throw new RuntimeException('Gagal menyimpan reservasi nomor.');
+            }
+
+            $this->commit();
+
+            return [
+                'sale_number'     => $number,
+                'reservation_key' => $reservationKey,
+                'status'          => 'reserved',
+                'sale_id'         => null,
+            ];
+        } catch (Throwable $e) {
+            $this->rollback();
+
+            throw $e;
+        }
+    }
+
+    // =========================================================
+    // ASSERT / CONSUME / ABANDON
+    // =========================================================
+
+    /**
+     * Validate a reservation before inserting the sales row.
+     *
+     * Must be called inside the sales transaction.
+     */
+    public function assertReservation(
+        string $reservationKey,
+        string $saleNumber,
+        int $userId
+    ): array {
+        $reservationKey = trim($reservationKey);
+        $saleNumber = trim($saleNumber);
+
+        $this->validateReservationKey($reservationKey);
+        $this->validateManualNumber($saleNumber);
+
+        $reservation = $this->db->query(
+            'SELECT *
+             FROM sales_number_reservations
+             WHERE reservation_key = ?
+             FOR UPDATE',
+            [$reservationKey]
+        )->getRowArray();
+
+        if ($reservation === null) {
+            throw new BusinessRuleException(
+                'Reservasi nomor transaksi tidak ditemukan. Silakan buat transaksi baru.'
+            );
+        }
+
+        if ((int) $reservation['user_id'] !== $userId) {
+            throw new SaleAccessDeniedException(
+                'Reservasi nomor transaksi tidak valid untuk pengguna ini.'
+            );
+        }
+
+        if ($reservation['status'] !== 'reserved') {
+            throw new ConflictException(
+                'Nomor transaksi sudah tidak dapat digunakan.'
+            );
+        }
+
+        if ($reservation['sale_number'] !== $saleNumber) {
+            throw new ConflictException(
+                'Nomor transaksi tidak sesuai dengan nomor yang direservasi.'
+            );
+        }
+
+        return $reservation;
+    }
+
+    /**
+     * Consume reservation after sales row insertion.
+     *
+     * Must run in the same DB transaction as sales insertion.
+     */
+    public function consume(
+        string $reservationKey,
+        int $saleId
+    ): void {
+        $reservationKey = trim($reservationKey);
+
+        $this->validateReservationKey($reservationKey);
+
+        if ($saleId < 1) {
+            throw new InvalidArgumentException(
+                'ID transaksi tidak valid untuk reservasi.'
+            );
+        }
+
+        $reservation = $this->db->query(
+            'SELECT id, sale_id, status
+             FROM sales_number_reservations
+             WHERE reservation_key = ?
+             FOR UPDATE',
+            [$reservationKey]
+        )->getRowArray();
+
+        if ($reservation === null) {
+            throw new BusinessRuleException(
+                'Reservasi nomor transaksi tidak ditemukan.'
+            );
+        }
+
+        if ($reservation['status'] !== 'reserved') {
+            throw new ConflictException(
+                'Reservasi nomor transaksi sudah tidak aktif.'
+            );
+        }
+
+        if ($reservation['sale_id'] !== null) {
+            throw new ConflictException(
+                'Reservasi nomor transaksi sudah terikat.'
+            );
+        }
+
+        $now = date('Y-m-d H:i:s');
+
+        $updated = $this->db->table('sales_number_reservations')
+            ->where('id', (int) $reservation['id'])
+            ->where('status', 'reserved')
+            ->where('sale_id', null)
+            ->update([
+                'sale_id'    => $saleId,
+                'status'     => 'consumed',
+                'updated_at' => $now,
+            ]);
+
+        if (!$updated || $this->db->affectedRows() !== 1) {
+            throw new RuntimeException(
+                'Gagal mengikat reservasi nomor ke transaksi.'
+            );
+        }
+    }
+
+    /**
+     * Abandon an unused reservation.
+     *
+     * The number remains permanently unavailable.
+     */
+    public function abandon(
+        string $reservationKey,
+        int $userId
+    ): void {
+        $reservationKey = trim($reservationKey);
+
+        $this->validateReservationKey($reservationKey);
+
+        if ($userId < 1) {
+            throw new InvalidArgumentException('User tidak valid.');
+        }
+
+        $this->db->table('sales_number_reservations')
+            ->where('reservation_key', $reservationKey)
+            ->where('user_id', $userId)
+            ->where('status', 'reserved')
+            ->update([
+                'status'     => 'abandoned',
+                'updated_at' => date('Y-m-d H:i:s'),
+            ]);
+    }
+
+    /**
+     * Batalkan reservasi yang menggantung lebih lama dari batas jam.
+     * Nomor tetap tidak dipakai ulang. Dipanggil dari job terjadwal.
+     */
+    public function abandonStale(int $olderThanHours): int
+    {
+        $cutoff = date(
+            'Y-m-d H:i:s',
+            time() - max(1, $olderThanHours) * 3600
+        );
+
+        $this->db->query(
+            "UPDATE sales_number_reservations
+             SET status = 'abandoned', updated_at = ?
+             WHERE status = 'reserved'
+               AND created_at < ?",
+            [date('Y-m-d H:i:s'), $cutoff]
+        );
+
+        return (int) $this->db->affectedRows();
+    }
+
+    // =========================================================
+    // NUMBER ALLOCATION
+    // =========================================================
+
+    /**
+     * Generate and reserve the next daily number
+     * for the specified POS location.
+     *
+     * Counter allocation is handled by Core.
+     */
+    private function allocateNextNumber(
+        string $locationCode
+    ): string {
+        for (
+            $attempt = 0;
+            $attempt < self::MAX_ALLOCATION_ATTEMPTS;
+            $attempt++
+        ) {
+            $number = $this->documentNumberService->next(
+                'sales',
+                $locationCode
+            );
+
+            if ($this->db->transStatus() === false) {
+                throw new RuntimeException(
+                    'Transaksi database gagal saat mengalokasikan nomor.'
+                );
+            }
+
+            if (!$this->numberExists($number)) {
+                return $number;
+            }
+        }
+
+        throw new RuntimeException(
+            'Gagal mendapatkan nomor transaksi yang tersedia.'
+        );
+    }
+
+    /**
+     * Check both sales and all reservation statuses.
+     */
+    private function numberExists(string $number): bool
+    {
+        $usedInSales = $this->db->table('sales')
+            ->where('sale_number', $number)
+            ->countAllResults() > 0;
+
+        if ($usedInSales) {
+            return true;
+        }
+
+        return $this->db->table('sales_number_reservations')
+            ->where('sale_number', $number)
+            ->countAllResults() > 0;
+    }
+
+    /**
+     * Reject manual numbers already used or reserved.
+     */
+    private function assertNumberAvailable(string $number): void
+    {
+        if (
+            $this->db->table('sales')
+                ->where('sale_number', $number)
+                ->countAllResults() > 0
+        ) {
+            throw new ConflictException(
+                'Nomor transaksi sudah digunakan.'
+            );
+        }
+
+        if (
+            $this->db->table('sales_number_reservations')
+                ->where('sale_number', $number)
+                ->countAllResults() > 0
+        ) {
+            throw new ConflictException(
+                'Nomor transaksi sudah direservasi oleh transaksi lain.'
+            );
+        }
+    }
+
+    // =========================================================
+    // VALIDATION
+    // =========================================================
+
+    private function normalizeLocationCode(string $locationCode): string
+    {
+        $locationCode = strtoupper(trim($locationCode));
+
+        if (
+            $locationCode === ''
+            || strlen($locationCode) > 20
+            || !preg_match('/^[A-Z0-9_-]+$/', $locationCode)
+        ) {
+            throw new InvalidArgumentException(
+                'Kode lokasi/POS hanya boleh berisi huruf, angka, underscore, dan tanda hubung dengan maksimal 20 karakter.'
+            );
+        }
+
+        return $locationCode;
+    }
+
+    private function validateReservationKey(string $key): void
+    {
+        if (
+            $key === ''
+            || strlen($key) > 128
+            || preg_match('/^[A-Za-z0-9._:-]+$/', $key) !== 1
+        ) {
+            throw new InvalidArgumentException(
+                'Kunci reservasi transaksi tidak valid.'
+            );
+        }
+    }
+
+    private function validateManualNumber(string $number): void
+    {
+        if (
+            $number === ''
+            || strlen($number) > self::MAX_NUMBER_LENGTH
+            || preg_match('/^[A-Za-z0-9._\/-]+$/', $number) !== 1
+        ) {
+            throw new InvalidArgumentException(
+                'Nomor transaksi harus 1-' . self::MAX_NUMBER_LENGTH
+                . ' karakter dan hanya berisi huruf, angka, titik, garis miring, atau tanda hubung.'
+            );
+        }
+    }
+
+    // =========================================================
+    // TRANSACTION HELPERS
+    // =========================================================
+
+    /** 1213 deadlock, 1205 lock wait timeout, 1062 duplicate key. */
+    private function isRetryableConflict(Throwable $e): bool
+    {
+        for ($x = $e; $x !== null; $x = $x->getPrevious()) {
+            if (in_array((int) $x->getCode(), [1213, 1205, 1062], true)) {
+                return true;
+            }
+
+            $message = strtolower($x->getMessage());
+
+            if (
+                str_contains($message, 'deadlock found')
+                || str_contains($message, 'lock wait timeout exceeded')
+                || str_contains($message, 'duplicate entry')
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function begin(): void
+    {
+        // Berlaku untuk transaksi berikutnya saja. Jangan dipanggil
+        // di dalam transaksi yang sudah aktif.
+        if ($this->isolationLevel !== null) {
+            $this->db->query(
+                'SET TRANSACTION ISOLATION LEVEL ' . $this->isolationLevel
+            );
+        }
+
+        if (!$this->db->transBegin()) {
+            throw new RuntimeException(
+                'Gagal memulai transaksi reservasi nomor.'
+            );
+        }
+    }
+
+    private function commit(): void
+    {
+        if (!$this->db->transCommit()) {
+            throw new RuntimeException(
+                'Gagal menyimpan reservasi nomor.'
+            );
+        }
+    }
+
+    private function rollback(): void
+    {
+        $this->db->transRollback();
+    }
+}
