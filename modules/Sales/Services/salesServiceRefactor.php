@@ -46,8 +46,6 @@ class SalesService
         'cancelled',
     ];
 
-    private DocumentNumberService $documentNumbers;
-
     private const MAX_DUE_DATE_HORIZON_DAYS = 365;
     private const MAX_PAYMENT_ROUNDING_TOLERANCE = 0.05;
     private const MAX_NUMBER_ATTEMPTS = 5;
@@ -68,6 +66,7 @@ class SalesService
     private ProductPriceResolver $priceResolver;
     private SalesPolicy $policy;
     private Closure $clock;
+    private DocumentNumberService $documentNumbers;
     private bool $transactionStarted = false;
 
     public function __construct(
@@ -75,7 +74,8 @@ class SalesService
         ?SaleNumberService $saleNumberService = null,
         ?ProductPriceResolver $priceResolver = null,
         ?SalesPolicy $policy = null,
-        ?Closure $clock = null
+        ?Closure $clock = null,
+        ?DocumentNumberService $documentNumbers = null
     ) {
         $this->policy = $policy ?? config(SalesPolicy::class);
 
