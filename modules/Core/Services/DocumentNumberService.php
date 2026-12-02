@@ -22,19 +22,46 @@ final class DocumentNumberService
      *
      * Must be called inside an active database transaction.
      *
-     * Example:
-     * INV-LEMAHPUTIH-20261202-000001
+     * Tanpa organisasi/unit: counter lama per kode lokasi (kompatibel).
+     * Dengan organisasi dan unit: counter per (organisasi, unit). Kode lokasi
+     * hanya dipakai pada teks nomor, jadi penggantian kode unit tidak
+     * mengulang urutan dan kode yang sama di organisasi berbeda tidak
+     * berbagi counter.
+     *
+     * Example: POS-CAB-MAJ-20261202-000001
      */
     public function next(
         string $documentType,
-        string $locationCode
+        string $locationCode,
+        ?int $organizationId = null,
+        ?int $organizationUnitId = null
     ): string {
         $documentType = strtolower(trim($documentType));
         $locationCode = strtoupper(trim($locationCode));
 
         $this->validateDocumentType($documentType);
         $this->validateLocationCode($locationCode);
-        // $this->assertActiveTransaction();
+        $this->assertActiveTransaction();
+
+        if ($organizationId === null && $organizationUnitId === null) {
+            $scope = [
+                'organization_id'      => 0,
+                'organization_unit_id' => 0,
+                'location_code'        => $locationCode,
+            ];
+        } else {
+            if (($organizationId ?? 0) < 1 || ($organizationUnitId ?? 0) < 1) {
+                throw new InvalidArgumentException(
+                    'Organisasi dan unit harus diisi bersamaan dan valid.'
+                );
+            }
+
+            $scope = [
+                'organization_id'      => $organizationId,
+                'organization_unit_id' => $organizationUnitId,
+                'location_code'        => '',
+            ];
+        }
 
         // Satu sumber waktu untuk date_key dan timestamp.
         $now = new \DateTimeImmutable('now');
@@ -44,23 +71,11 @@ final class DocumentNumberService
 
         $prefix = $this->getActivePrefix($documentType);
 
-        $this->ensureCounterExists(
-            $documentType,
-            $dateKey,
-            $locationCode,
-            $timestamp
-        );
+        $this->ensureCounterExists($documentType, $dateKey, $scope, $timestamp);
 
-        $nextNumber = $this->lockCounter(
-            $documentType,
-            $dateKey,
-            $locationCode
-        );
+        $nextNumber = $this->lockCounter($documentType, $dateKey, $scope);
 
-        if (
-            $nextNumber < 1
-            || $nextNumber > self::MAX_SEQUENCE
-        ) {
+        if ($nextNumber < 1 || $nextNumber > self::MAX_SEQUENCE) {
             throw new RuntimeException(
                 'Batas nomor dokumen harian telah tercapai.'
             );
@@ -69,7 +84,7 @@ final class DocumentNumberService
         $this->incrementCounter(
             $documentType,
             $dateKey,
-            $locationCode,
+            $scope,
             $nextNumber,
             $timestamp
         );
@@ -85,16 +100,25 @@ final class DocumentNumberService
 
     /**
      * Ensure allocation runs inside a transaction.
+     * Pada driver MySQLi CI4, transBegin() mematikan autocommit.
      */
-    /*   private function assertActiveTransaction(): void
-      {
-          if ($this->db->transDepth() < 1) {
-              throw new RuntimeException(
-                  'DocumentNumberService::next() harus dipanggil di dalam transaksi database.'
-              );
-          }
-      }
- */
+    private function assertActiveTransaction(): void
+    {
+        $query = $this->db->query('SELECT @@autocommit AS ac');
+
+        if ($query === false) {
+            $this->throwDatabaseError('Memeriksa status transaksi');
+        }
+
+        $row = $query->getRowArray();
+
+        if ((int) ($row['ac'] ?? 1) !== 0) {
+            throw new RuntimeException(
+                'DocumentNumberService::next() harus dipanggil di dalam transaksi database.'
+            );
+        }
+    }
+
     /**
      * Retrieve active document prefix.
      */
@@ -110,9 +134,7 @@ final class DocumentNumberService
         );
 
         if ($query === false) {
-            $this->throwDatabaseError(
-                'Membaca konfigurasi prefix'
-            );
+            $this->throwDatabaseError('Membaca konfigurasi prefix');
         }
 
         $row = $query->getRowArray();
@@ -140,13 +162,15 @@ final class DocumentNumberService
     /**
      * Create counter row if it does not exist.
      *
-     * Requires a unique key on:
-     * (document_type, date_key, location_code)
+     * Requires primary key on:
+     * (document_type, date_key, organization_id, organization_unit_id, location_code)
+     *
+     * @param array{organization_id:int,organization_unit_id:int,location_code:string} $scope
      */
     private function ensureCounterExists(
         string $documentType,
         string $dateKey,
-        string $locationCode,
+        array $scope,
         string $timestamp
     ): void {
         $result = $this->db->query(
@@ -154,56 +178,62 @@ final class DocumentNumberService
                 (
                     document_type,
                     date_key,
+                    organization_id,
+                    organization_unit_id,
                     location_code,
                     next_number,
                     created_at,
                     updated_at
                 )
-             VALUES (?, ?, ?, 1, ?, ?)
+             VALUES (?, ?, ?, ?, ?, 1, ?, ?)
              ON DUPLICATE KEY UPDATE
                 updated_at = updated_at',
             [
                 $documentType,
                 $dateKey,
-                $locationCode,
+                $scope['organization_id'],
+                $scope['organization_unit_id'],
+                $scope['location_code'],
                 $timestamp,
                 $timestamp,
             ]
         );
 
         if ($result === false) {
-            $this->throwDatabaseError(
-                'Membuat counter nomor dokumen'
-            );
+            $this->throwDatabaseError('Membuat counter nomor dokumen');
         }
     }
 
     /**
      * Lock counter row and retrieve the next available number.
+     *
+     * @param array{organization_id:int,organization_unit_id:int,location_code:string} $scope
      */
     private function lockCounter(
         string $documentType,
         string $dateKey,
-        string $locationCode
+        array $scope
     ): int {
         $query = $this->db->query(
             'SELECT next_number
              FROM document_number_counters
              WHERE document_type = ?
                AND date_key = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND location_code = ?
              FOR UPDATE',
             [
                 $documentType,
                 $dateKey,
-                $locationCode,
+                $scope['organization_id'],
+                $scope['organization_unit_id'],
+                $scope['location_code'],
             ]
         );
 
         if ($query === false) {
-            $this->throwDatabaseError(
-                'Mengunci counter nomor dokumen'
-            );
+            $this->throwDatabaseError('Mengunci counter nomor dokumen');
         }
 
         $row = $query->getRowArray();
@@ -219,11 +249,13 @@ final class DocumentNumberService
 
     /**
      * Increment counter using a guarded atomic update.
+     *
+     * @param array{organization_id:int,organization_unit_id:int,location_code:string} $scope
      */
     private function incrementCounter(
         string $documentType,
         string $dateKey,
-        string $locationCode,
+        array $scope,
         int $currentNumber,
         string $timestamp
     ): void {
@@ -234,21 +266,23 @@ final class DocumentNumberService
                 updated_at = ?
              WHERE document_type = ?
                AND date_key = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND location_code = ?
                AND next_number = ?',
             [
                 $timestamp,
                 $documentType,
                 $dateKey,
-                $locationCode,
+                $scope['organization_id'],
+                $scope['organization_unit_id'],
+                $scope['location_code'],
                 $currentNumber,
             ]
         );
 
         if ($result === false) {
-            $this->throwDatabaseError(
-                'Memperbarui counter nomor dokumen'
-            );
+            $this->throwDatabaseError('Memperbarui counter nomor dokumen');
         }
 
         if ($this->db->affectedRows() !== 1) {
@@ -277,9 +311,7 @@ final class DocumentNumberService
             || strlen($documentType) > 30
             || preg_match('/^[a-z][a-z0-9_]*$/', $documentType) !== 1
         ) {
-            throw new InvalidArgumentException(
-                'Jenis dokumen tidak valid.'
-            );
+            throw new InvalidArgumentException('Jenis dokumen tidak valid.');
         }
     }
 
@@ -290,9 +322,7 @@ final class DocumentNumberService
             || strlen($locationCode) > 20
             || preg_match('/^[A-Z0-9_-]+$/', $locationCode) !== 1
         ) {
-            throw new InvalidArgumentException(
-                'Kode lokasi tidak valid.'
-            );
+            throw new InvalidArgumentException('Kode lokasi tidak valid.');
         }
     }
 }
