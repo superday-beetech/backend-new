@@ -512,6 +512,8 @@ class SalesService
         try {
             $inserted = $this->db->table('sales')->insert([
                 'sale_number'      => $saleNumber,
+                'organization_id'      => $branch['organization_id'],
+                'organization_unit_id' => $branch['unit_id'],
                 'customer_id'      => $customerId,
                 'sale_date'        => $saleDate,
                 'status'           => 'draft',
