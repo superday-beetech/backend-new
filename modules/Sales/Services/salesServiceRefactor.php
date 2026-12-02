@@ -68,6 +68,7 @@ class SalesService
     private Closure $clock;
     private DocumentNumberService $documentNumbers;
     private bool $transactionStarted = false;
+    private array $branchCache = [];
 
     public function __construct(
         ?BaseConnection $db = null,
@@ -77,7 +78,7 @@ class SalesService
         ?Closure $clock = null,
         ?DocumentNumberService $documentNumbers = null
     ) {
-        $this->policy = $policy ?? config(SalesPolicy::class);
+        $this->policy = $policy ?? new SalesPolicy();
 
         if (!in_array($this->policy->priceMode, ['off', 'warn', 'enforce'], true)) {
             throw new RuntimeException('Konfigurasi priceMode tidak valid.');
@@ -106,6 +107,10 @@ class SalesService
 
         $this->priceResolver = $priceResolver ?? new ProductPriceResolver();
         $this->documentNumbers = $documentNumbers ?? new DocumentNumberService($db);
+        // var_dump(class_exists(\Modules\Sales\Config\SalesPolicy::class));
+        if (!in_array($this->policy->readScope, ['unit', 'memberships'], true)) {
+            throw new RuntimeException('Konfigurasi readScope tidak valid.');
+        }
     }
 
     // =========================================================
@@ -168,48 +173,71 @@ class SalesService
             );
         }
 
-        $locationCode = $this->resolveLocationCode($userId);
+        $branch = $this->resolveBranchContext($userId);
 
         return $this->saleNumberService->reserve(
             $reservationKey,
             $userId,
             $manualNumber,
-            $locationCode
+            $branch['organization_id'],
+            $branch['unit_id'],
+            $branch['unit_code']
         );
+
     }
 
     /**
-     * @deprecated Hanya pratinjau acak, bukan nomor yang direservasi dan
-     *             formatnya tidak sama dengan nomor asli. Gunakan
-     *             reserveSaleNumber().
-     */
-    public function previewSaleNumber(): string
+ * Organisasi, unit, dan kode unit aktif milik pengguna, diverifikasi ulang
+ * ke database oleh OrganizationContextService. Tidak pernah dari body request.
+ *
+ * @return array{organization_id:int,unit_id:int,unit_code:string,visible_unit_ids:int[]}
+ */
+    private function resolveBranchContext(int $userId): array
     {
-        return $this->generateSaleNumber();
-    }
+        if (isset($this->branchCache[$userId])) {
+            return $this->branchCache[$userId];
+        }
 
-    private function resolveLocationCode(int $userId): string
-    {
-        $context = service('organizationContext')
-            ->getCurrentContext($userId);
+        $context = service('organizationContext')->getCurrentContext($userId);
 
         if (!is_array($context)) {
-            throw new InvalidArgumentException(
-                'Konteks Workspace aktif belum tersedia.'
+            throw new BusinessRuleException(
+                'Pilih organisasi aktif sebelum bertransaksi.'
             );
         }
 
-        $locationCode = $context['unit']['code']
-            ?? $context['organization']['code']
-            ?? null;
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        $unitCode = strtoupper(trim((string) ($context['unit']['code'] ?? '')));
 
-        if (!is_string($locationCode) || trim($locationCode) === '') {
-            throw new InvalidArgumentException(
-                'Kode unit atau organisasi tidak ditemukan.'
+        if ($organizationId < 1) {
+            throw new BusinessRuleException(
+                'Pilih organisasi aktif sebelum bertransaksi.'
             );
         }
 
-        return strtoupper(trim($locationCode));
+        if ($unitId < 1 || $unitCode === '') {
+            throw new BusinessRuleException(
+                'Pilih unit atau cabang aktif sebelum bertransaksi.'
+            );
+        }
+
+        $visible = [];
+
+        foreach ($context['available_units'] ?? [] as $unit) {
+            $visible[] = (int) $unit['id'];
+        }
+
+        if (!in_array($unitId, $visible, true)) {
+            $visible[] = $unitId;
+        }
+
+        return $this->branchCache[$userId] = [
+            'organization_id'  => $organizationId,
+            'unit_id'          => $unitId,
+            'unit_code'        => $unitCode,
+            'visible_unit_ids' => $visible,
+        ];
     }
 
     // =========================================================
@@ -266,29 +294,38 @@ class SalesService
             );
         }
 
-        // Hash dari payload mentah klien (sebelum penyesuaian server),
-        // sehingga retry dengan payload sama selalu menghasilkan hash sama.
-        $payloadHash = $this->createCheckoutPayloadHash($data, $payment);
+        $branch = $this->resolveBranchContext($userId);
+
+        // Hash dari payload mentah klien ditambah unit aktif: key yang sama dari
+        // unit berbeda dianggap payload berbeda.
+        $payloadHash = $this->createCheckoutPayloadHash($data, $payment, $branch);
 
         return $this->transactional(function () use (
             $data,
             $payment,
             $userId,
             $idempotencyKey,
-            $payloadHash
+            $payloadHash,
+            $branch
         ): int {
             $now = $this->nowString();
 
-            // Memerlukan unique index (user_id, idempotency_key).
-            // Tanpa INSERT IGNORE agar error lain (FK, truncation) tidak ditelan.
             $result = $this->db->query(
                 'INSERT INTO sale_sync_requests
-                    (user_id, idempotency_key, payload_hash, sale_id, created_at)
-                 VALUES (?, ?, ?, NULL, ?)
-                 ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
-                [$userId, $idempotencyKey, $payloadHash, $now]
+                (user_id, idempotency_key, payload_hash, organization_id,
+                organization_unit_id, sale_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+            ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
+                [
+                $userId,
+                $idempotencyKey,
+                $payloadHash,
+                $branch['organization_id'],
+                $branch['unit_id'],
+                $now,
+                $now,
+            ]
             );
-
             if ($result === false) {
                 throw new RuntimeException(
                     'Gagal menyimpan kunci idempotensi checkout.'
@@ -310,6 +347,7 @@ class SalesService
                 );
             }
 
+
             if (!hash_equals(
                 (string) $request['payload_hash'],
                 $payloadHash
@@ -318,6 +356,7 @@ class SalesService
                     'Idempotency-Key sudah digunakan untuk payload berbeda.'
                 );
             }
+
 
             if ($request['sale_id'] !== null) {
                 return (int) $request['sale_id'];
@@ -345,6 +384,29 @@ class SalesService
         });
     }
 
+    private function createCheckoutPayloadHash(
+        array $data,
+        array $payment,
+        array $branch
+    ): string {
+        foreach (self::HASH_IGNORED_SALE_KEYS as $key) {
+            unset($data[$key]);
+        }
+
+        $payload = [
+            'branch'  => [$branch['organization_id'], $branch['unit_id']],
+            'sale'    => $this->normalizeHashValue($data),
+            'payment' => $this->normalizeHashValue($payment),
+        ];
+
+        $json = json_encode(
+            $payload,
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR
+        );
+
+        return hash('sha256', $json);
+    }
+
     // =========================================================
     // DRAFT CREATION
     // =========================================================
@@ -365,9 +427,11 @@ class SalesService
             );
         }
 
+        $branch = $this->resolveBranchContext($userId);
+
         $now = $this->nowString();
 
-        $customerId = $this->resolveCustomerId($data);
+        $customerId = $this->resolveCustomerId($data, $branch['organization_id']);
         $saleDate = $this->normalizeDate($data['sale_date'] ?? null);
 
         [$subtotal, $preparedItems] = $this->prepareItems(
@@ -440,7 +504,9 @@ class SalesService
         $this->saleNumberService->assertReservation(
             $reservationKey,
             $saleNumber,
-            $userId
+            $userId,
+            $branch['organization_id'],
+            $branch['unit_id']
         );
 
         try {
@@ -645,6 +711,7 @@ class SalesService
         array $payment,
         int $userId
     ): bool {
+        $branch = $this->resolveBranchContext($userId);
         $sale = $this->lockSaleHeader($saleId, $userId);
 
         if (($sale['status'] ?? null) !== 'draft') {
@@ -734,10 +801,9 @@ class SalesService
                 $sale,
                 $paidAmount,
                 $paymentMethod,
-                $this->nullableString(
-                    $payment['reference_number'] ?? null
-                ),
-                $userId
+                $this->nullableString($payment['reference_number'] ?? null),
+                $userId,
+                $branch
             );
         }
 
@@ -791,7 +857,7 @@ class SalesService
             );
         }
 
-        $this->assertSaleAccess($sale, $userId);
+        $this->assertSaleAccess($sale, $userId, true);
 
         return $sale;
     }
@@ -867,12 +933,40 @@ class SalesService
     // =========================================================
 
     /**
-     * Kebijakan akses transaksi. 'any' = perilaku lama; 'creator' = hanya
-     * pembuat. Isolasi antar cabang menyusul setelah sales punya
-     * organization_id/unit_id.
-     */
-    private function assertSaleAccess(array $sale, int $userId): void
-    {
+ * Batas organisasi selalu ditegakkan. Mengubah transaksi hanya boleh dari
+ * unit asalnya; membaca mengikuti SalesPolicy::$readScope.
+ */
+    private function assertSaleAccess(
+        array $sale,
+        int $userId,
+        bool $mutating
+    ): void {
+        $branch = $this->resolveBranchContext($userId);
+
+        if ((int) ($sale['organization_id'] ?? 0) !== $branch['organization_id']) {
+            throw new SaleNotFoundException('Transaksi penjualan tidak ditemukan.');
+        }
+
+        $saleUnit = (int) ($sale['organization_unit_id'] ?? 0);
+
+        if ($mutating) {
+            if ($saleUnit !== $branch['unit_id']) {
+                throw new SaleAccessDeniedException(
+                    'Transaksi ini milik unit atau cabang lain. Pindah ke unit tersebut untuk melanjutkan.'
+                );
+            }
+        } else {
+            $allowed = $this->policy->readScope === 'memberships'
+                ? $branch['visible_unit_ids']
+                : [$branch['unit_id']];
+
+            if (!in_array($saleUnit, $allowed, true)) {
+                throw new SaleAccessDeniedException(
+                    'Anda tidak berhak mengakses transaksi unit ini.'
+                );
+            }
+        }
+
         if (
             $this->policy->saleAccessPolicy === 'creator'
             && (int) ($sale['created_by'] ?? 0) !== $userId
@@ -947,7 +1041,7 @@ class SalesService
             $errorMessage
         ): bool {
             $sale = $this->db->query(
-                'SELECT id, status, created_by
+                'SELECT id, status, created_by,organization_id, organization_unit_id
                  FROM sales
                  WHERE id = ?
                  FOR UPDATE',
@@ -960,7 +1054,7 @@ class SalesService
                 );
             }
 
-            $this->assertSaleAccess($sale, $userId);
+            $this->assertSaleAccess($sale, $userId, true);
 
             if (!in_array($sale['status'], $allowedFrom, true)) {
                 throw new ConflictException($errorMessage);
@@ -989,7 +1083,7 @@ class SalesService
     // SALES QUERIES
     // =========================================================
 
-    public function getSales(array $filters = []): array
+    public function getSales(array $filters, int $userId): array
     {
         $page = $this->positiveInteger(
             $filters['page'] ?? 1,
@@ -1022,7 +1116,14 @@ class SalesService
         }
 
         $status = trim((string) ($filters['status'] ?? ''));
+        $branch = $this->resolveBranchContext($userId);
 
+        $units = $this->policy->readScope === 'memberships'
+            ? $branch['visible_unit_ids']
+            : [$branch['unit_id']];
+
+        $builder->where('s.organization_id', $branch['organization_id'])
+            ->whereIn('s.organization_unit_id', $units);
         if ($status !== '') {
             if (!in_array($status, self::SALE_STATUSES, true)) {
                 throw new InvalidArgumentException(
@@ -1076,7 +1177,7 @@ class SalesService
         }
 
         if ($userId !== null) {
-            $this->assertSaleAccess($sale, $userId);
+            $this->assertSaleAccess($sale, $userId, false);
         }
 
         $sale['items'] = $this->db->table('sale_items si')
@@ -1528,28 +1629,38 @@ class SalesService
         // '1000-01-01 00:00:00' dan '9999-12-31 23:59:59'.
         $cursorKey = '1000-01-01';
         $cursorId = 0;
+        $saleUnitId = (int) ($sale['organization_unit_id'] ?? 0);
+        $saleOrgId = (int) ($sale['organization_id'] ?? 0);
 
+        if ($saleUnitId < 1 || $saleOrgId < 1) {
+            throw new RuntimeException('Transaksi tidak memiliki unit asal.');
+        }
+
+        $unitClause = $this->policy->allowUnassignedStock
+            ? '(organization_unit_id = ? OR organization_unit_id IS NULL)'
+            : 'organization_unit_id = ?';
         while ($remainingQuantity > self::EPSILON) {
             // Kunci satu potongan batch berikutnya sesuai urutan FEFO.
             $batches = $this->db->query(
                 "SELECT *,
-                    COALESCE(expired_at, '9999-12-31') AS fefo_key
-             FROM product_batches
-             WHERE product_id = ?
-               AND status = 'available'
-               AND quantity_remaining > 0
-               AND (expired_at IS NULL OR expired_at >= ?)
-               AND (
-                    COALESCE(expired_at, '9999-12-31') > ?
-                    OR (
-                        COALESCE(expired_at, '9999-12-31') = ?
-                        AND id > ?
-                    )
-               )
-             ORDER BY fefo_key ASC, id ASC
-             LIMIT " . self::BATCH_LOCK_CHUNK . "
-             FOR UPDATE",
-                [$productId, $today, $cursorKey, $cursorKey, $cursorId]
+            COALESCE(expired_at, '9999-12-31') AS fefo_key
+                FROM product_batches
+                WHERE product_id = ?
+                AND {$unitClause}
+                AND status = 'available'
+                AND quantity_remaining > 0
+                AND (expired_at IS NULL OR expired_at >= ?)
+                AND (
+                        COALESCE(expired_at, '9999-12-31') > ?
+                        OR (
+                            COALESCE(expired_at, '9999-12-31') = ?
+                            AND id > ?
+                        )
+                )
+                ORDER BY fefo_key ASC, id ASC
+                LIMIT " . self::BATCH_LOCK_CHUNK . "
+                FOR UPDATE",
+                [$productId, $saleUnitId, $today, $cursorKey, $cursorKey, $cursorId]
             )->getResultArray();
 
             if ($batches === []) {
@@ -1728,6 +1839,8 @@ class SalesService
                     ->table('stock_movements')
                     ->insert([
                         'product_id'     => $productId,
+                        'organization_id'      => $saleOrgId,
+                        'organization_unit_id' => $saleUnitId,
                         'batch_id'       => (int) $batch['id'],
                         'movement_date'  => $movementDate,
                         'movement_type'  => 'out',
@@ -1788,7 +1901,7 @@ class SalesService
     // CUSTOMER / CREDIT
     // =========================================================
 
-    private function resolveCustomerId(array $data): ?int
+    private function resolveCustomerId(array $data, int $organizationId): ?int
     {
         $rawId = $data['customer_id'] ?? null;
 
@@ -1796,15 +1909,17 @@ class SalesService
             return null;
         }
 
-        $customerId = $this->positiveInteger(
-            $rawId,
-            'Pelanggan'
-        );
+        $customerId = $this->positiveInteger($rawId, 'Pelanggan');
 
+        // organization_id NULL = pelanggan dipakai bersama semua organisasi.
         $customer = $this->db->table('customers')
             ->select('id')
             ->where('id', $customerId)
             ->where('is_active', 1)
+            ->groupStart()
+                ->where('organization_id', null)
+                ->orWhere('organization_id', $organizationId)
+            ->groupEnd()
             ->get()
             ->getRowArray();
 
@@ -1850,6 +1965,7 @@ class SalesService
         $inserted = $this->db->table('customers')->insert([
             'code'          => $code,
             'name'          => $name,
+            'organization_id' => (int) $sale['organization_id'],
             'customer_type' => 'credit_walkin',
             'phone'         => $phone,
             'is_active'     => 1,
@@ -2139,15 +2255,12 @@ class SalesService
         float $amount,
         string $method,
         ?string $referenceNumber,
-        int $userId
+        int $userId,
+        array $branch
     ): void {
         $amount = round($amount, 2);
 
-        $this->assertPositiveId(
-            (int) ($sale['id'] ?? 0),
-            'Referensi penjualan'
-        );
-
+        $this->assertPositiveId((int) ($sale['id'] ?? 0), 'Referensi penjualan');
         $this->assertPositiveId($userId, 'Pengguna');
 
         if (!is_finite($amount) || $amount <= 0) {
@@ -2157,18 +2270,19 @@ class SalesService
         }
 
         if (!in_array($method, self::PAYMENT_METHODS, true)) {
-            throw new InvalidArgumentException(
-                'Metode pembayaran tidak valid.'
-            );
+            throw new InvalidArgumentException('Metode pembayaran tidak valid.');
         }
 
         $now = $this->nowString();
-        $locationCode = $this->resolveLocationCode($userId);
+        $organizationId = (int) $sale['organization_id'];
+        $unitId = (int) $sale['organization_unit_id'];
 
         if (!empty($sale['customer_id'])) {
             $paymentNumber = $this->documentNumbers->next(
                 'customer_payment',
-                $locationCode
+                $branch['unit_code'],
+                $organizationId,
+                $unitId
             );
 
             $paymentInserted = $this->db
@@ -2178,6 +2292,8 @@ class SalesService
                     'customer_id'           => (int) $sale['customer_id'],
                     'sale_id'               => (int) $sale['id'],
                     'distribution_order_id' => null,
+                    'organization_id'       => $organizationId,
+                    'organization_unit_id'  => $unitId,
                     'payment_date'          => $this->today(),
                     'amount'                => $amount,
                     'payment_method'        => $method,
@@ -2188,36 +2304,36 @@ class SalesService
                 ]);
 
             if (!$paymentInserted) {
-                throw new RuntimeException(
-                    'Gagal mencatat pembayaran pelanggan.'
-                );
+                throw new RuntimeException('Gagal mencatat pembayaran pelanggan.');
             }
         }
 
         $transactionNumber = $this->documentNumbers->next(
             'cash_transaction',
-            $locationCode
+            $branch['unit_code'],
+            $organizationId,
+            $unitId
         );
 
         $cashInserted = $this->db
             ->table('cash_transactions')
             ->insert([
-                'transaction_number' => $transactionNumber,
-                'transaction_date'   => $now,
-                'transaction_type'   => 'in',
-                'reference_type'     => 'sale',
-                'reference_id'       => (int) $sale['id'],
-                'description'        => 'Pembayaran POS ' . $sale['sale_number'],
-                'amount'             => $amount,
-                'payment_method'     => $method,
-                'created_by'         => $userId,
-                'created_at'         => $now,
+                'transaction_number'   => $transactionNumber,
+                'transaction_date'     => $now,
+                'transaction_type'     => 'in',
+                'reference_type'       => 'sale',
+                'reference_id'         => (int) $sale['id'],
+                'organization_id'      => $organizationId,
+                'organization_unit_id' => $unitId,
+                'description'          => 'Pembayaran POS ' . $sale['sale_number'],
+                'amount'               => $amount,
+                'payment_method'       => $method,
+                'created_by'           => $userId,
+                'created_at'           => $now,
             ]);
 
         if (!$cashInserted) {
-            throw new RuntimeException(
-                'Gagal mencatat transaksi kas masuk.'
-            );
+            throw new RuntimeException('Gagal mencatat transaksi kas masuk.');
         }
     }
 
@@ -2225,7 +2341,7 @@ class SalesService
     // NUMBER GENERATION
     // =========================================================
 
-    private function generateSaleNumber(): string
+    public function generateSaleNumber(): string
     {
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
             $number = 'POS-'
@@ -2268,69 +2384,8 @@ class SalesService
         );
     }
 
-    private function generateNumber(
-        string $table,
-        string $column,
-        string $prefix
-    ): string {
-        $allowed = [
-            'customer_payments' => 'payment_number',
-            'cash_transactions' => 'transaction_number',
-        ];
 
-        if (($allowed[$table] ?? null) !== $column) {
-            throw new InvalidArgumentException(
-                'Target pembuatan nomor tidak diizinkan.'
-            );
-        }
 
-        for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
-            $number = $prefix
-                . $this->now()->format('YmdHis')
-                . random_int(100000, 999999);
-
-            $exists = $this->db->table($table)
-                ->where($column, $number)
-                ->countAllResults() > 0;
-
-            if (!$exists) {
-                return $number;
-            }
-        }
-
-        throw new RuntimeException(
-            "Gagal membuat nomor unik untuk {$table}.{$column}."
-        );
-    }
-
-    // =========================================================
-    // CHECKOUT HASH
-    // =========================================================
-
-    private function createCheckoutPayloadHash(
-        array $data,
-        array $payment
-    ): string {
-        // Waktu dari klien bersifat volatil; retry yang sah bisa mengirim
-        // nilai berbeda.
-        foreach (self::HASH_IGNORED_SALE_KEYS as $key) {
-            unset($data[$key]);
-        }
-
-        $payload = [
-            'sale'    => $this->normalizeHashValue($data),
-            'payment' => $this->normalizeHashValue($payment),
-        ];
-
-        $json = json_encode(
-            $payload,
-            JSON_UNESCAPED_UNICODE
-                | JSON_UNESCAPED_SLASHES
-                | JSON_THROW_ON_ERROR
-        );
-
-        return hash('sha256', $json);
-    }
 
     private function normalizeHashValue(mixed $value): mixed
     {
