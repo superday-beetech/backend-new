@@ -13,13 +13,12 @@ use Modules\Sales\Exceptions\SaleAccessDeniedException;
 use RuntimeException;
 use Throwable;
 
-final class SaleNumberServiceRefactor
+final class SaleNumberService
 {
     private const MAX_ALLOCATION_ATTEMPTS = 1000;
     private const MAX_RESERVE_ATTEMPTS = 3;
 
-    // Maks. teoritis: prefix 10 + lokasi 20 + tanggal 8 + urut 6 + 3 tanda hubung = 47.
-    // Pastikan kolom sales.sale_number dan sales_number_reservations.sale_number >= VARCHAR(50).
+    // Maks. teoritis: prefix 10 + unit 20 + tanggal 8 + urut 6 + 3 tanda hubung = 47.
     private const MAX_NUMBER_LENGTH = 50;
 
     private readonly DocumentNumberService $documentNumberService;
@@ -41,17 +40,16 @@ final class SaleNumberServiceRefactor
     // =========================================================
 
     /**
-     * Reserve a number for one POS transaction session.
-     *
-     * Same reservation_key always refers to the same reservation.
-     * Aman terhadap request kembar (double tap / retry): deadlock dan
-     * duplicate key diulang sehingga baris yang sudah ada dikembalikan.
+     * Reserve a number for one POS transaction session, di dalam
+     * satu organisasi dan unit. Same reservation_key = same reservation.
      */
     public function reserve(
         string $reservationKey,
         int $userId,
         ?string $manualNumber,
-        string $locationCode
+        int $organizationId,
+        int $organizationUnitId,
+        string $unitCode
     ): array {
         $reservationKey = trim($reservationKey);
 
@@ -59,12 +57,16 @@ final class SaleNumberServiceRefactor
             ? trim($manualNumber)
             : null;
 
-        $locationCode = $this->normalizeLocationCode($locationCode);
+        $unitCode = $this->normalizeLocationCode($unitCode);
 
         $this->validateReservationKey($reservationKey);
 
         if ($userId < 1) {
             throw new InvalidArgumentException('User tidak valid.');
+        }
+
+        if ($organizationId < 1 || $organizationUnitId < 1) {
+            throw new InvalidArgumentException('Organisasi atau unit tidak valid.');
         }
 
         if ($manualNumber === '') {
@@ -81,7 +83,9 @@ final class SaleNumberServiceRefactor
                     $reservationKey,
                     $userId,
                     $manualNumber,
-                    $locationCode
+                    $organizationId,
+                    $organizationUnitId,
+                    $unitCode
                 );
             } catch (Throwable $e) {
                 if (
@@ -100,7 +104,9 @@ final class SaleNumberServiceRefactor
         string $reservationKey,
         int $userId,
         ?string $manualNumber,
-        string $locationCode
+        int $organizationId,
+        int $organizationUnitId,
+        string $unitCode
     ): array {
         $this->begin();
 
@@ -121,6 +127,15 @@ final class SaleNumberServiceRefactor
                 }
 
                 if (
+                    (int) ($existing['organization_id'] ?? 0) !== $organizationId
+                    || (int) ($existing['organization_unit_id'] ?? 0) !== $organizationUnitId
+                ) {
+                    throw new ConflictException(
+                        'Organisasi atau unit aktif berubah. Silakan buat transaksi baru.'
+                    );
+                }
+
+                if (
                     $manualNumber !== null
                     && $existing['sale_number'] !== $manualNumber
                 ) {
@@ -132,15 +147,6 @@ final class SaleNumberServiceRefactor
                 if ($existing['status'] === 'abandoned') {
                     throw new ConflictException(
                         'Reservasi nomor sudah dibatalkan dan tidak dapat digunakan kembali.'
-                    );
-                }
-
-                if (
-                    strtoupper((string) $existing['location_code'])
-                    !== $locationCode
-                ) {
-                    throw new ConflictException(
-                        'Konteks lokasi berubah. Silakan buat transaksi baru.'
                     );
                 }
 
@@ -166,7 +172,7 @@ final class SaleNumberServiceRefactor
                 ];
             }
 
-            // Batas reservasi aktif per pengguna (mencegah penghabisan nomor harian).
+            // Batas reservasi aktif per pengguna.
             $active = (int) ($this->db->query(
                 "SELECT COUNT(*) AS c
                  FROM sales_number_reservations
@@ -185,22 +191,28 @@ final class SaleNumberServiceRefactor
             if ($manualNumber !== null) {
                 $number = $manualNumber;
 
-                $this->assertNumberAvailable($number);
+                $this->assertNumberAvailable($organizationId, $number);
             } else {
-                $number = $this->allocateNextNumber($locationCode);
+                $number = $this->allocateNextNumber(
+                    $organizationId,
+                    $organizationUnitId,
+                    $unitCode
+                );
             }
 
             $now = date('Y-m-d H:i:s');
 
             $inserted = $this->db->table('sales_number_reservations')->insert([
-                'reservation_key' => $reservationKey,
-                'sale_number'     => $number,
-                'user_id'         => $userId,
-                'location_code'   => $locationCode,
-                'sale_id'         => null,
-                'status'          => 'reserved',
-                'created_at'      => $now,
-                'updated_at'      => $now,
+                'reservation_key'      => $reservationKey,
+                'sale_number'          => $number,
+                'user_id'              => $userId,
+                'location_code'        => $unitCode,
+                'organization_id'      => $organizationId,
+                'organization_unit_id' => $organizationUnitId,
+                'sale_id'              => null,
+                'status'               => 'reserved',
+                'created_at'           => $now,
+                'updated_at'           => $now,
             ]);
 
             if (!$inserted) {
@@ -228,13 +240,14 @@ final class SaleNumberServiceRefactor
 
     /**
      * Validate a reservation before inserting the sales row.
-     *
      * Must be called inside the sales transaction.
      */
     public function assertReservation(
         string $reservationKey,
         string $saleNumber,
-        int $userId
+        int $userId,
+        int $organizationId,
+        int $organizationUnitId
     ): array {
         $reservationKey = trim($reservationKey);
         $saleNumber = trim($saleNumber);
@@ -262,6 +275,15 @@ final class SaleNumberServiceRefactor
             );
         }
 
+        if (
+            (int) ($reservation['organization_id'] ?? 0) !== $organizationId
+            || (int) ($reservation['organization_unit_id'] ?? 0) !== $organizationUnitId
+        ) {
+            throw new ConflictException(
+                'Nomor transaksi dibuat untuk organisasi atau unit lain. Silakan reservasi ulang.'
+            );
+        }
+
         if ($reservation['status'] !== 'reserved') {
             throw new ConflictException(
                 'Nomor transaksi sudah tidak dapat digunakan.'
@@ -279,7 +301,6 @@ final class SaleNumberServiceRefactor
 
     /**
      * Consume reservation after sales row insertion.
-     *
      * Must run in the same DB transaction as sales insertion.
      */
     public function consume(
@@ -322,8 +343,6 @@ final class SaleNumberServiceRefactor
             );
         }
 
-        $now = date('Y-m-d H:i:s');
-
         $updated = $this->db->table('sales_number_reservations')
             ->where('id', (int) $reservation['id'])
             ->where('status', 'reserved')
@@ -331,7 +350,7 @@ final class SaleNumberServiceRefactor
             ->update([
                 'sale_id'    => $saleId,
                 'status'     => 'consumed',
-                'updated_at' => $now,
+                'updated_at' => date('Y-m-d H:i:s'),
             ]);
 
         if (!$updated || $this->db->affectedRows() !== 1) {
@@ -342,9 +361,7 @@ final class SaleNumberServiceRefactor
     }
 
     /**
-     * Abandon an unused reservation.
-     *
-     * The number remains permanently unavailable.
+     * Abandon an unused reservation. The number remains permanently unavailable.
      */
     public function abandon(
         string $reservationKey,
@@ -395,13 +412,13 @@ final class SaleNumberServiceRefactor
     // =========================================================
 
     /**
-     * Generate and reserve the next daily number
-     * for the specified POS location.
-     *
-     * Counter allocation is handled by Core.
+     * Generate and reserve the next daily number for the unit.
+     * Counter allocation is handled by Core, per (organisasi, unit).
      */
     private function allocateNextNumber(
-        string $locationCode
+        int $organizationId,
+        int $organizationUnitId,
+        string $unitCode
     ): string {
         for (
             $attempt = 0;
@@ -410,7 +427,9 @@ final class SaleNumberServiceRefactor
         ) {
             $number = $this->documentNumberService->next(
                 'sales',
-                $locationCode
+                $unitCode,
+                $organizationId,
+                $organizationUnitId
             );
 
             if ($this->db->transStatus() === false) {
@@ -419,7 +438,7 @@ final class SaleNumberServiceRefactor
                 );
             }
 
-            if (!$this->numberExists($number)) {
+            if (!$this->numberExists($organizationId, $number)) {
                 return $number;
             }
         }
@@ -430,11 +449,12 @@ final class SaleNumberServiceRefactor
     }
 
     /**
-     * Check both sales and all reservation statuses.
+     * Check both sales and all reservation statuses, within the organization.
      */
-    private function numberExists(string $number): bool
+    private function numberExists(int $organizationId, string $number): bool
     {
         $usedInSales = $this->db->table('sales')
+            ->where('organization_id', $organizationId)
             ->where('sale_number', $number)
             ->countAllResults() > 0;
 
@@ -443,27 +463,30 @@ final class SaleNumberServiceRefactor
         }
 
         return $this->db->table('sales_number_reservations')
+            ->where('organization_id', $organizationId)
             ->where('sale_number', $number)
             ->countAllResults() > 0;
     }
 
     /**
-     * Reject manual numbers already used or reserved.
+     * Reject manual numbers already used or reserved in the organization.
      */
-    private function assertNumberAvailable(string $number): void
-    {
+    private function assertNumberAvailable(
+        int $organizationId,
+        string $number
+    ): void {
         if (
             $this->db->table('sales')
+                ->where('organization_id', $organizationId)
                 ->where('sale_number', $number)
                 ->countAllResults() > 0
         ) {
-            throw new ConflictException(
-                'Nomor transaksi sudah digunakan.'
-            );
+            throw new ConflictException('Nomor transaksi sudah digunakan.');
         }
 
         if (
             $this->db->table('sales_number_reservations')
+                ->where('organization_id', $organizationId)
                 ->where('sale_number', $number)
                 ->countAllResults() > 0
         ) {
@@ -487,7 +510,7 @@ final class SaleNumberServiceRefactor
             || !preg_match('/^[A-Z0-9_-]+$/', $locationCode)
         ) {
             throw new InvalidArgumentException(
-                'Kode lokasi/POS hanya boleh berisi huruf, angka, underscore, dan tanda hubung dengan maksimal 20 karakter.'
+                'Kode unit hanya boleh berisi huruf, angka, underscore, dan tanda hubung dengan maksimal 20 karakter.'
             );
         }
 
@@ -549,8 +572,6 @@ final class SaleNumberServiceRefactor
 
     private function begin(): void
     {
-        // Berlaku untuk transaksi berikutnya saja. Jangan dipanggil
-        // di dalam transaksi yang sudah aktif.
         if ($this->isolationLevel !== null) {
             $this->db->query(
                 'SET TRANSACTION ISOLATION LEVEL ' . $this->isolationLevel
@@ -567,9 +588,7 @@ final class SaleNumberServiceRefactor
     private function commit(): void
     {
         if (!$this->db->transCommit()) {
-            throw new RuntimeException(
-                'Gagal menyimpan reservasi nomor.'
-            );
+            throw new RuntimeException('Gagal menyimpan reservasi nomor.');
         }
     }
 
