@@ -7,18 +7,41 @@ namespace Modules\Master\Services;
 use Config\Database;
 use DateTimeImmutable;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 
 class DashboardService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     /**
@@ -57,6 +80,7 @@ class DashboardService
      */
     public function getStockSummary(): array
     {
+        $tenant = $this->currentTenant();
         $result = $this->db->query(
             'SELECT
                 COUNT(DISTINCT product_id) AS total_products,
@@ -64,18 +88,18 @@ class DashboardService
                 COALESCE(SUM(quantity_remaining), 0) AS total_quantity,
                 COALESCE(SUM(quantity_remaining * unit_cost), 0) AS stock_value
              FROM product_batches
-             WHERE status = ?
-               AND quantity_remaining > 0',
-            ['available']
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND status = ? AND quantity_remaining > 0',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'available']
         )->getRowArray();
 
         $expired = $this->db->query(
             'SELECT COUNT(*) AS total
              FROM product_batches
-             WHERE status = ?
-               AND quantity_remaining > 0
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND status = ? AND quantity_remaining > 0
                AND expired_at < CURDATE()',
-            ['available']
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'available']
         )->getRowArray();
 
         return [
@@ -94,6 +118,7 @@ class DashboardService
         string $from,
         string $to
     ): array {
+        $tenant = $this->currentTenant();
         $result = $this->db->query(
             'SELECT
                 COUNT(*) AS total_receipts,
@@ -107,11 +132,11 @@ class DashboardService
                 FROM goods_receipts g
                 INNER JOIN goods_receipt_items gi
                     ON gi.goods_receipt_id = g.id
-                WHERE g.status = ?
-                  AND g.received_date BETWEEN ? AND ?
+                WHERE g.organization_id = ? AND g.organization_unit_id = ?
+                  AND g.status = ? AND g.received_date BETWEEN ? AND ?
                 GROUP BY g.id
              ) gr',
-            ['posted', $from, $to]
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getRowArray();
 
         $orders = $this->db->query(
@@ -119,9 +144,9 @@ class DashboardService
                 COUNT(*) AS total_orders,
                 COALESCE(SUM(total_amount), 0) AS total_order_value
              FROM purchase_orders
-             WHERE order_date BETWEEN ? AND ?
-               AND status != ?',
-            [$from, $to, 'cancelled']
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND order_date BETWEEN ? AND ? AND status != ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], $from, $to, 'cancelled']
         )->getRowArray();
 
         return [
@@ -140,13 +165,14 @@ class DashboardService
         string $from,
         string $to
     ): array {
+        $tenant = $this->currentTenant();
         $deliveries = $this->db->query(
             'SELECT
                 COUNT(*) AS total_deliveries
              FROM deliveries
-             WHERE status = ?
-               AND delivery_date BETWEEN ? AND ?',
-            ['posted', $from, $to]
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND status = ? AND delivery_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getRowArray();
 
         $items = $this->db->query(
@@ -155,9 +181,9 @@ class DashboardService
                 COALESCE(SUM(di.quantity_dispatched * di.unit_price), 0) AS total_value
              FROM delivery_items di
              INNER JOIN deliveries d ON d.id = di.delivery_id
-             WHERE d.status = ?
-               AND d.delivery_date BETWEEN ? AND ?',
-            ['posted', $from, $to]
+             WHERE d.organization_id = ? AND d.organization_unit_id = ?
+               AND d.status = ? AND d.delivery_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getRowArray();
 
         $orders = $this->db->query(
@@ -165,9 +191,9 @@ class DashboardService
                 COUNT(*) AS total_orders,
                 COALESCE(SUM(total_amount), 0) AS total_order_value
              FROM distribution_orders
-             WHERE order_date BETWEEN ? AND ?
-               AND status != ?',
-            [$from, $to, 'cancelled']
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND order_date BETWEEN ? AND ? AND status != ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], $from, $to, 'cancelled']
         )->getRowArray();
 
         return [
@@ -186,6 +212,7 @@ class DashboardService
         string $from,
         string $to
     ): array {
+        $tenant = $this->currentTenant();
         $result = $this->db->query(
             'SELECT
                 COALESCE(SUM(
@@ -201,8 +228,9 @@ class DashboardService
                 COUNT(*) AS total_transactions
 
              FROM cash_transactions
-             WHERE transaction_date BETWEEN ? AND ?',
-            ['in', 'out', $from, $to]
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND transaction_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'in', 'out', $from, $to]
         )->getRowArray();
 
         $expenses = $this->db->query(
@@ -210,8 +238,9 @@ class DashboardService
                 COUNT(*) AS total_expenses,
                 COALESCE(SUM(amount), 0) AS expense_amount
              FROM expenses
-             WHERE expense_date BETWEEN ? AND ?',
-            [$from, $to]
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND expense_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], $from, $to]
         )->getRowArray();
 
         $cashIn = (float) ($result['cash_in'] ?? 0);
@@ -235,6 +264,7 @@ class DashboardService
      */
     public function getOutstandingSummary(): array
     {
+        $tenant = $this->currentTenant();
         $supplier = $this->db->query(
             'SELECT
                 COALESCE(SUM(po.total_amount), 0) AS total_amount,
@@ -243,11 +273,13 @@ class DashboardService
              LEFT JOIN (
                 SELECT purchase_order_id, SUM(amount) AS total_paid
                 FROM supplier_payments
-                WHERE purchase_order_id IS NOT NULL
+                WHERE organization_id = ? AND organization_unit_id = ?
+                  AND purchase_order_id IS NOT NULL
                 GROUP BY purchase_order_id
              ) paid ON paid.purchase_order_id = po.id
-             WHERE po.status != ?',
-            ['cancelled']
+             WHERE po.organization_id = ? AND po.organization_unit_id = ?
+               AND po.status != ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
         )->getRowArray();
 
         $customer = $this->db->query(
@@ -258,11 +290,13 @@ class DashboardService
              LEFT JOIN (
                 SELECT distribution_order_id, SUM(amount) AS total_paid
                 FROM customer_payments
-                WHERE distribution_order_id IS NOT NULL
+                WHERE organization_id = ? AND organization_unit_id = ?
+                  AND distribution_order_id IS NOT NULL
                 GROUP BY distribution_order_id
              ) paid ON paid.distribution_order_id = do.id
-             WHERE do.status != ?',
-            ['cancelled']
+             WHERE do.organization_id = ? AND do.organization_unit_id = ?
+               AND do.status != ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
         )->getRowArray();
 
         $supplierTotal = (float) ($supplier['total_amount'] ?? 0);
@@ -293,14 +327,15 @@ class DashboardService
         string $from,
         string $to
     ): array {
+        $tenant = $this->currentTenant();
         $purchase = $this->db->query(
             'SELECT
                 COUNT(*) AS total_returns,
                 COALESCE(SUM(total_amount), 0) AS total_value
              FROM purchase_returns
-             WHERE status = ?
-               AND return_date BETWEEN ? AND ?',
-            ['posted', $from, $to]
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND status = ? AND return_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getRowArray();
 
         $sales = $this->db->query(
@@ -308,9 +343,9 @@ class DashboardService
                 COUNT(*) AS total_returns,
                 COALESCE(SUM(total_amount), 0) AS total_value
              FROM sales_returns
-             WHERE status = ?
-               AND return_date BETWEEN ? AND ?',
-            ['posted', $from, $to]
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND status = ? AND return_date BETWEEN ? AND ?',
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getRowArray();
 
         return [
@@ -335,6 +370,7 @@ class DashboardService
             throw new RuntimeException('Rentang kedaluwarsa harus 1 sampai 365 hari.');
         }
 
+        $tenant = $this->currentTenant();
         return $this->db->query(
             'SELECT
                 pb.id,
@@ -348,13 +384,13 @@ class DashboardService
                 (pb.quantity_remaining * pb.unit_cost) AS stock_value
              FROM product_batches pb
              INNER JOIN products p ON p.id = pb.product_id
-             WHERE pb.status = ?
-               AND pb.quantity_remaining > 0
+             WHERE pb.organization_id = ? AND pb.organization_unit_id = ?
+               AND pb.status = ? AND pb.quantity_remaining > 0
                AND pb.expired_at IS NOT NULL
                AND pb.expired_at BETWEEN CURDATE()
                    AND DATE_ADD(CURDATE(), INTERVAL ? DAY)
              ORDER BY pb.expired_at ASC, p.name ASC',
-            ['available', $days]
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'available', $days]
         )->getResultArray();
     }
 
@@ -366,6 +402,7 @@ class DashboardService
         string $from,
         string $to
     ): array {
+        $tenant = $this->currentTenant();
         return $this->db->query(
             'SELECT
                 DATE(transaction_date) AS date,
@@ -378,10 +415,11 @@ class DashboardService
                     THEN amount ELSE 0 END
                 ), 0) AS cash_out
              FROM cash_transactions
-             WHERE transaction_date BETWEEN ? AND ?
+             WHERE organization_id = ? AND organization_unit_id = ?
+               AND transaction_date BETWEEN ? AND ?
              GROUP BY DATE(transaction_date)
              ORDER BY DATE(transaction_date) ASC',
-            ['in', 'out', $from, $to]
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'in', 'out', $from, $to]
         )->getResultArray();
     }
 
@@ -397,6 +435,7 @@ class DashboardService
             throw new RuntimeException('Limit harus antara 1 sampai 100.');
         }
 
+        $tenant = $this->currentTenant();
         return $this->db->query(
             'SELECT
                 p.id AS product_id,
@@ -409,12 +448,12 @@ class DashboardService
              INNER JOIN distribution_items oi
                 ON oi.id = di.distribution_item_id
              INNER JOIN products p ON p.id = oi.product_id
-             WHERE d.status = ?
-               AND d.delivery_date BETWEEN ? AND ?
+             WHERE d.organization_id = ? AND d.organization_unit_id = ?
+               AND d.status = ? AND d.delivery_date BETWEEN ? AND ?
              GROUP BY p.id, p.sku, p.name
              ORDER BY total_quantity DESC
              LIMIT ' . (int) $limit,
-            ['posted', $from, $to]
+            [$tenant['organization_id'], $tenant['organization_unit_id'], 'posted', $from, $to]
         )->getResultArray();
     }
 
