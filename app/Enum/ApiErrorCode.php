@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Enum;
 
+use InvalidArgumentException;
+
 enum ApiErrorCode: string
 {
     // 400 / 413 / 415 / 422 - Request & Validasi Input
@@ -70,18 +72,19 @@ enum ApiErrorCode: string
     }
 
     /**
-     * Petakan HTTP status ke ApiErrorCode.
+     * Map HTTP status to an API error code.
      *
-     * Digunakan sebagai fallback ketika pemanggil hanya mengetahui
-     * HTTP status (mis. dari exception handler) dan tidak menyebut
-     * kode domain secara eksplisit.
-     *
-     * Fallback:
-     *  - 5xx → INTERNAL_SERVER_ERROR
-     *  - lainnya → DOMAIN_ERROR
+     * Only client/server error statuses are accepted. A 2xx or 3xx
+     * status is a caller contract error and must not be silently mapped.
      */
     public static function fromHttpStatus(int $status): self
     {
+        if ($status < 400 || $status > 599) {
+            throw new InvalidArgumentException(
+                "HTTP error status must be between 400 and 599; {$status} given."
+            );
+        }
+
         return match ($status) {
             400 => self::BAD_REQUEST,
             401 => self::UNAUTHENTICATED,
@@ -106,6 +109,7 @@ enum ApiErrorCode: string
     public function typeUri(): string
     {
         $base = rtrim(config('Api')->problemTypeBaseUri, '/');
+
         return $base . '/' . strtolower($this->value);
     }
 
