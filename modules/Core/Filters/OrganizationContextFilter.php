@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Modules\Core\Filters;
 
+use App\Enum\ApiErrorCode;
+use App\Libraries\Api\ProblemDetails;
+
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\IncomingRequest;
 use CodeIgniter\HTTP\RequestInterface;
