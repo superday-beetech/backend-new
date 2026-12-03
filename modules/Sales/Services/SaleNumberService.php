@@ -208,8 +208,10 @@ final class SaleNumberService
                 "SELECT COUNT(*) AS c
                  FROM sales_number_reservations
                  WHERE user_id = ?
+                   AND organization_id = ?
+                   AND organization_unit_id = ?
                    AND status = 'reserved'",
-                [$userId]
+                [$userId, $organizationId, $organizationUnitId]
             )->getRowArray()['c'] ?? 0);
 
             if ($active >= $this->maxActiveReservations) {
