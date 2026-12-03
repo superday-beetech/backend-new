@@ -8,6 +8,7 @@ use App\Core\ApiController;
 use CodeIgniter\HTTP\ResponseInterface;
 use InvalidArgumentException;
 use Modules\Distribution\Models\DistributionOrderModel;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Distribution\Services\DistributionService;
 use Throwable;
 
@@ -28,7 +29,26 @@ class DistributionApiController extends ApiController
     public function index(): ResponseInterface
     {
         try {
+            $userId = (int) auth()->id();
+
+            if ($userId < 1) {
+                return $this->errorResponse('User tidak terautentikasi.', 401);
+            }
+
+            $context = (new OrganizationContextService())->getCurrentContext($userId);
+            $organizationId = (int) ($context['organization']['id'] ?? 0);
+            $unitId = (int) ($context['unit']['id'] ?? 0);
+
+            if ($organizationId < 1 || $unitId < 1) {
+                return $this->errorResponse(
+                    'Pilih organisasi dan unit aktif terlebih dahulu.',
+                    403
+                );
+            }
+
             $model = new DistributionOrderModel();
+            $model->where('organization_id', $organizationId)
+                ->where('organization_unit_id', $unitId);
 
             $customerId = $this->request->getGet('customer_id');
             $status = $this->request->getGet('status');
