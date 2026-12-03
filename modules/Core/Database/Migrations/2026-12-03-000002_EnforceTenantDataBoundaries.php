@@ -208,8 +208,28 @@ final class EnforceTenantDataBoundaries extends Migration
 
     private function makeTenantColumnNotNull(BaseConnection $apps, string $table, string $column): void
     {
+        $row = $apps->query(
+            'SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = ?
+               AND COLUMN_NAME = ?',
+            [$table, $column]
+        )->getRowArray();
+
+        $columnType = strtoupper(trim((string) ($row['COLUMN_TYPE'] ?? '')));
+
+        if (!preg_match(
+            '/^(TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT)(?:\\([0-9]+\\))?(?: UNSIGNED)?$/',
+            $columnType
+        )) {
+            throw new RuntimeException(
+                'Tenant migration aborted: unsupported type for ' . $table . '.' . $column . '.'
+            );
+        }
+
+        // Preserve the existing integer width and signedness; only enforce NOT NULL.
         $apps->query(
-            'ALTER TABLE ' . $table . ' MODIFY COLUMN ' . $column . ' BIGINT UNSIGNED NOT NULL'
+            'ALTER TABLE ' . $table . ' MODIFY COLUMN ' . $column . ' ' . $columnType . ' NOT NULL'
         );
     }
 
