@@ -7,6 +7,7 @@ namespace Modules\Master\Controllers\API\V1;
 use App\Core\ApiController;
 use Modules\Core\Services\OrganizationContextService;
 use Modules\Master\Models\CustomerModel;
+use RuntimeException;
 use Throwable;
 
 class CustomerApiController extends ApiController
