@@ -464,7 +464,16 @@ class SalesApiController extends ApiController
                 'Anda tidak berhak menggunakan nomor transaksi manual.'
             );
         } */
-
+        // disesuaikan nanti dengan DynamicRoute
+        /* if (
+            $manualNumber !== null
+            && ! service('accessControl')->hasAllPermissions($userId, ['sales.api.sales-api.manual_number'])
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::FORBIDDEN,
+                'Anda tidak berhak menggunakan nomor transaksi manual.'
+            );
+        } */
         try {
             $reservation = $this->salesService->reserveSaleNumber(
                 $reservationKey,
@@ -826,7 +835,7 @@ class SalesApiController extends ApiController
 
     private function requireAuth(): int
     {
-        return (int) (auth()->id() ?? 0);
+        return (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
     }
 
     private function unauthenticatedResponse()
@@ -1010,7 +1019,7 @@ class SalesApiController extends ApiController
                 'controller' => self::class,
                 'action'     => $action,
                 'request_id' => $this->requestId,
-                'user_id'    => (int) (auth()->id() ?? 0),
+                'user_id'    => $this->requireAuth(),
                 'context'    => $context,
                 'message'    => $e->getMessage(),
                 'class'      => get_class($e),
