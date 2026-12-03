@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 
 class InventoryService
 {
@@ -29,6 +30,7 @@ class InventoryService
     protected StockOpnameModel $stockOpnameModel;
     protected StockOpnameItemModel $stockOpnameItemModel;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
@@ -45,11 +47,44 @@ class InventoryService
         $this->stockOpnameItemModel = new StockOpnameItemModel();
     }
 
+    /**
+     * Resolve the authenticated user's active organization and unit.
+     * Operational inventory queries fail closed when no unit context exists.
+     */
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+
+        if ($userId < 1) {
+            throw new InvalidArgumentException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new InvalidArgumentException(
+                'Konteks organisasi dan unit aktif wajib dipilih.'
+            );
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     public function getStockOverview(array $filters = []): array
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
         $search = trim((string) ($filters['search'] ?? ''));
+        $tenant = $this->currentTenant();
 
         $countBuilder = $this->db->table('products p');
 
@@ -90,7 +125,14 @@ class InventoryService
             ), 0) AS expired_stock,
             COUNT(pb.id) AS batch_count
         ", false)
-            ->join('product_batches pb', 'pb.product_id = p.id', 'left');
+            ->join(
+                'product_batches pb',
+                'pb.product_id = p.id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            );
 
         if ($search !== '') {
             $builder->groupStart()
@@ -121,7 +163,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
+        $tenant = $this->currentTenant();
+
         $builder = $this->db->table('product_batches pb')
+            ->where('pb.organization_id', $tenant['organization_id'])
+            ->where('pb.organization_unit_id', $tenant['organization_unit_id'])
             ->join('products p', 'p.id = pb.product_id')
             ->select('
             pb.*,
@@ -169,7 +215,11 @@ class InventoryService
 
     public function getBatchDetail(int $batchId): array
     {
+        $tenant = $this->currentTenant();
+
         $batch = $this->db->table('product_batches pb')
+            ->where('pb.organization_id', $tenant['organization_id'])
+            ->where('pb.organization_unit_id', $tenant['organization_unit_id'])
             ->select('
             pb.*,
             p.sku,
@@ -193,7 +243,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
+        $tenant = $this->currentTenant();
+
         $builder = $this->db->table('stock_movements sm')
+            ->where('sm.organization_id', $tenant['organization_id'])
+            ->where('sm.organization_unit_id', $tenant['organization_unit_id'])
             ->select('
             sm.*,
             p.sku,
@@ -262,7 +316,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
-        $builder = $this->db->table('stock_opnames');
+        $tenant = $this->currentTenant();
+
+        $builder = $this->db->table('stock_opnames')
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id']);
 
         if (!empty($filters['status'])) {
             $builder->where('status', $filters['status']);
@@ -293,7 +351,11 @@ class InventoryService
 
     public function getOpnameDetail(int $id): array
     {
+        $tenant = $this->currentTenant();
+
         $opname = $this->db->table('stock_opnames')
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
             ->where('id', $id)
             ->get()
             ->getRowArray();
