@@ -69,7 +69,7 @@ jobs:
       - name: Apply cakra_apps baseline migration (MySQL 8.4)
         env:
           CI_ENVIRONMENT: development
-        run: php spark migrate --namespace 'Modules\\Core' --group apps
+        run: php spark migrate --namespace 'Modules\Core' --group apps
 
       - name: Verify complete baseline table counts
         run: |
