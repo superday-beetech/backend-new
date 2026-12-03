@@ -7,6 +7,9 @@ namespace Modules\Master\Controllers\API\V1;
 use App\Core\ApiController;
 use CodeIgniter\Database\BaseBuilder;
 use CodeIgniter\HTTP\ResponseInterface;
+use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
+use RuntimeException;
 
 class CustomerApiPosController extends ApiController
 {
@@ -15,7 +18,22 @@ class CustomerApiPosController extends ApiController
 
     public function __construct()
     {
-        $this->db = \Config\Database::connect('pharmacy');
+        $this->db = \Config\Database::connect(config(DatabaseConnect::class)->con);
+    }
+
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return ['organization_id' => $organizationId, 'organization_unit_id' => $unitId];
     }
 
     /**
@@ -29,6 +47,7 @@ class CustomerApiPosController extends ApiController
      */
     public function index(): ResponseInterface
     {
+        $tenant = $this->currentTenant();
         $search = trim((string) $this->request->getGet('search'));
         $exact  = $this->request->getGet('exact') === '1';
 
@@ -40,7 +59,7 @@ class CustomerApiPosController extends ApiController
 
         $builder = $this->db->table($this->table);
 
-        $this->applyFilters($builder, $search, $exact, $isActive, $type);
+        $this->applyFilters($builder, $search, $exact, $isActive, $type, $tenant['organization_id']);
 
         $total = $builder->countAllResults();
 
@@ -80,9 +99,14 @@ class CustomerApiPosController extends ApiController
             return $this->apiFail('ID customer tidak valid.', 400);
         }
 
+        $tenant = $this->currentTenant();
         $customer = $this->db
             ->table($this->table)
             ->where('id', $customerId)
+            ->groupStart()
+                ->where('organization_id', null)
+                ->orWhere('organization_id', $tenant['organization_id'])
+            ->groupEnd()
             ->get()
             ->getRowArray();
 
@@ -109,8 +133,14 @@ class CustomerApiPosController extends ApiController
         string $search,
         bool $exact,
         mixed $isActive,
-        mixed $type
+        mixed $type,
+        int $organizationId
     ): void {
+        $builder->groupStart()
+            ->where('organization_id', null)
+            ->orWhere('organization_id', $organizationId)
+            ->groupEnd();
+
         if ($search !== '') {
             $builder->groupStart();
 
