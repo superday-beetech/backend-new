@@ -193,6 +193,10 @@ class ApiController extends ResourceController
                 ? $code->defaultHttpStatus()
                 : (ApiErrorCode::tryFrom(strtoupper($code))?->defaultHttpStatus() ?? 422));
 
+        if ($status < 400 || $status > 599) {
+            throw new InvalidArgumentException("HTTP error status tidak valid: {$status}.");
+        }
+
         $errors = isset($extensions['errors']) && is_array($extensions['errors'])
             ? $extensions['errors']
             : [];
