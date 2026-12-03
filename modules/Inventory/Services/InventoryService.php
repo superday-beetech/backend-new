@@ -445,11 +445,14 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
             // Cek nomor opname di dalam transaksi.
             $exists = $this->db->table('stock_opnames')
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->where('opname_number', $number)
                 ->countAllResults();
 
@@ -466,9 +469,12 @@ class InventoryService
                 product_id,
                 quantity_remaining
              FROM product_batches
-             WHERE status = 'available'
+             WHERE organization_id = ?
+               AND organization_unit_id = ?
+               AND status = 'available'
              ORDER BY product_id ASC, id ASC
-             FOR UPDATE"
+             FOR UPDATE",
+                [$tenant['organization_id'], $tenant['organization_unit_id']]
             )->getResultArray();
 
             if (empty($batches)) {
@@ -479,6 +485,8 @@ class InventoryService
 
             $opnameId = $this->stockOpnameModel->insert([
                 'opname_number' => $number,
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'opname_date'   => $date,
                 'status'        => 'draft',
                 'notes'         => $notes !== '' ? $notes : null,
@@ -544,6 +552,7 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
@@ -552,8 +561,10 @@ class InventoryService
                 'SELECT *
              FROM stock_opnames
              WHERE id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$opnameId]
+                [$opnameId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$opname) {
@@ -695,6 +706,7 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
@@ -703,8 +715,10 @@ class InventoryService
                 'SELECT *
              FROM stock_opnames
              WHERE id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$opnameId]
+                [$opnameId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$opname) {
@@ -778,9 +792,11 @@ class InventoryService
                 "SELECT *
              FROM product_batches
              WHERE id IN ({$placeholders})
+               AND organization_id = ?
+               AND organization_unit_id = ?
              ORDER BY id ASC
              FOR UPDATE",
-                $batchIds
+                array_merge($batchIds, [$tenant['organization_id'], $tenant['organization_unit_id']])
             )->getResultArray();
 
             $batchMap = [];
@@ -885,6 +901,8 @@ class InventoryService
 
                 $movementId = $this->stockMovementModel->insert([
                     'product_id'     => (int) $item['product_id'],
+                    'organization_id' => $tenant['organization_id'],
+                    'organization_unit_id' => $tenant['organization_unit_id'],
                     'batch_id'       => $batchId,
                     'movement_date'  => $opname['opname_date'] . ' 00:00:00',
                     'movement_type'  => $movementType,
@@ -968,13 +986,16 @@ class InventoryService
         array $batchBreakdown,
         int $userId
     ): array {
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
             // 1. Lock Goods Receipt.
             $receipt = $this->db->query(
-                'SELECT * FROM goods_receipts WHERE id = ? FOR UPDATE',
-                [$receiptId]
+                'SELECT * FROM goods_receipts
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$receiptId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$receipt) {
@@ -991,8 +1012,10 @@ class InventoryService
 
             // 2. Lock Purchase Order.
             $purchaseOrder = $this->db->query(
-                'SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE',
-                [$purchaseOrderId]
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$purchaseOrder) {
@@ -1052,8 +1075,10 @@ class InventoryService
              LEFT JOIN goods_receipts gr
                 ON gr.id = gri.goods_receipt_id
              WHERE poi.purchase_order_id = ?
+               AND poi.organization_id = ?
+               AND poi.organization_unit_id = ?
              GROUP BY poi.id, poi.quantity_base',
-                [$receiptId, $purchaseOrderId]
+                [$receiptId, $purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getResultArray();
 
             if (empty($poItems)) {
@@ -1209,6 +1234,8 @@ class InventoryService
                     // Buat Product Batch.
                     $batchId = $this->productBatchModel->insert([
                         'product_id'            => (int) $item['product_id'],
+                        'organization_id'       => $tenant['organization_id'],
+                        'organization_unit_id'  => $tenant['organization_unit_id'],
                         'goods_receipt_item_id' => $itemId,
                         'batch_number'          => $batchNumber,
                         'expired_at'            => $expiredAt,
@@ -1227,6 +1254,8 @@ class InventoryService
                     // Catat Stock Movement dalam satuan dasar.
                     $movementId = $this->stockMovementModel->insert([
                         'product_id'     => (int) $item['product_id'],
+                        'organization_id' => $tenant['organization_id'],
+                        'organization_unit_id' => $tenant['organization_unit_id'],
                         'batch_id'       => (int) $batchId,
                         'movement_date'  => $receipt['received_date'],
                         'movement_type'  => 'in',
@@ -1343,6 +1372,8 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
+
         $batches = $this->db->query(
             "SELECT
                 id,
@@ -1352,6 +1383,8 @@ class InventoryService
                 unit_cost
              FROM product_batches
              WHERE product_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND status = 'available'
                AND quantity_remaining > 0
                AND (
@@ -1362,7 +1395,7 @@ class InventoryService
                 expired_at IS NULL ASC,
                 expired_at ASC,
                 id ASC",
-            [$productId]
+            [$productId, $tenant['organization_id'], $tenant['organization_unit_id']]
         )->getResultArray();
 
         $remaining = $quantity;
