@@ -27,10 +27,10 @@ class Database extends Config
 
     public array $default = [
         'DSN'          => '',
-        'hostname'     => 'localhost',
-        'username'     => 'root',
-        'password'     => '',
-        'database'     => 'cakra',
+        'hostname'     => getenv('DB_HOST') ?: 'localhost',
+        'username'     => getenv('DB_USER') ?: 'root',
+        'password'     => getenv('DB_PASS') ?: '',
+        'database'     => getenv('DB_NAME') ?: 'cakra',
         'DBDriver'     => 'MySQLi',
         'DBPrefix'     => '',
         'pConnect'     => false,
@@ -54,10 +54,10 @@ class Database extends Config
 
     public array $apps = [
         'DSN'          => '',
-        'hostname'     => 'localhost',
-        'username'     => 'root',
-        'password'     => '',
-        'database'     => 'cakra_apps',
+        'hostname'     => getenv('DB_APPS_HOST') ?: (getenv('DB_HOST') ?: 'localhost'),
+        'username'     => getenv('DB_APPS_USER') ?: (getenv('DB_USER') ?: 'root'),
+        'password'     => getenv('DB_APPS_PASS') ?: (getenv('DB_PASS') ?: ''),
+        'database'     => getenv('DB_APPS_NAME') ?: 'cakra_apps',
         'DBDriver'     => 'MySQLi',
         'DBPrefix'     => '',
         'pConnect'     => false,
