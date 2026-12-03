@@ -111,6 +111,8 @@ class ReportService
             SELECT SUM(sm.quantity_out)
             FROM stock_movements sm
             WHERE sm.product_id = p.id
+              AND sm.organization_id = {$tenant['organization_id']}
+              AND sm.organization_unit_id = {$tenant['organization_unit_id']}
               AND sm.movement_date BETWEEN {$from} AND {$to}
         ), 0) AS total_out,
 
@@ -118,6 +120,8 @@ class ReportService
             SELECT SUM(sm.quantity_in - sm.quantity_out)
             FROM stock_movements sm
             WHERE sm.product_id = p.id
+              AND sm.organization_id = {$tenant['organization_id']}
+              AND sm.organization_unit_id = {$tenant['organization_unit_id']}
               AND sm.movement_date <= {$to}
         ), 0) AS closing_stock,
 
