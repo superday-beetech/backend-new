@@ -311,7 +311,14 @@ class OrganizationMembershipService
             $payload['is_default'] = 0;
         }
 
+        $targetStatus = (string) ($payload['status'] ?? $membership['status']);
         $willBeDefault = (int) ($payload['is_default'] ?? $membership['is_default']) === 1;
+
+        if ($targetStatus !== 'active' && $willBeDefault) {
+            throw DomainException::validation(
+                'Membership tidak aktif tidak dapat menjadi organisasi default.'
+            );
+        }
 
         $this->db->transBegin();
 
