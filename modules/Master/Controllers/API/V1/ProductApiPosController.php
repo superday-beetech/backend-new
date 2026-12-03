@@ -9,6 +9,7 @@ use Config\Database;
 use DateTimeImmutable;
 use Modules\Core\Services\OrganizationContextService;
 use Modules\Sales\Config\SalesPolicy;
+use RuntimeException;
 use Throwable;
 
 class ProductApiPosController extends ApiController
