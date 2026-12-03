@@ -83,10 +83,10 @@ final class ProblemDetails
             'request_id' => $requestId,
         ];
 
-        if ($errors !== []) {
+        if ($status < 500 && $errors !== []) {
             $payload['errors'] = $errors;
         }
-        foreach ($extensions as $name => $value) {
+        foreach (($status < 500 ? $extensions : []) as $name => $value) {
             if (
                 is_string($name)
                 && preg_match('/^[a-z][a-z0-9_]{0,63}$/i', $name) === 1
