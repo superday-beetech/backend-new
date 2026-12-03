@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Core;
 
 use App\Enum\ApiErrorCode;
+use App\Libraries\Api\ProblemDetails;
 use App\Libraries\Pagination\PaginationRequest;
 use App\Libraries\Pagination\PaginationResult;
 use CodeIgniter\Database\Exceptions\DatabaseException;
@@ -164,86 +165,40 @@ class ApiController extends ResourceController
         array $extensions = [],
         ?int $statusOverride = null
     ): ResponseInterface {
-        // Kompatibilitas pemanggilan lama:
-        // apiFail('Pesan error', 400)
-        // apiFail('Pesan error', 422, ['errors' => ...])
+        // Kompatibilitas pemanggilan lama: apiFail('Pesan', 400, ['errors' => ...]).
         if (is_int($detail)) {
-            $legacyDetail = (string) $code;
-            $legacyStatus = $detail;
-
+            $legacyMessage = (string) $code;
+            $statusOverride = $detail;
             if (is_array($instanceOrStatus)) {
                 $extensions = $instanceOrStatus;
-                $instance = null;
-            } else {
-                $instance = is_string($instanceOrStatus)
-                    ? $instanceOrStatus
-                    : null;
             }
-
-            $resolvedCode = ApiErrorCode::fromHttpStatus($legacyStatus);
-            $detail = $legacyDetail;
-            $statusOverride = $legacyStatus;
-        } else {
-            if ($code instanceof ApiErrorCode) {
-                $resolvedCode = $code;
-            } else {
-                $resolvedCode = ApiErrorCode::tryFrom(strtoupper($code))
-                    ?? ApiErrorCode::DOMAIN_ERROR;
-
-                // Kode kustom (mis. INSUFFICIENT_STOCK) tetap dikirim ke klien.
-                if (
-                    $resolvedCode === ApiErrorCode::DOMAIN_ERROR
-                    && strtoupper($code) !== 'DOMAIN_ERROR'
-                    && preg_match('/^[A-Z][A-Z0-9_]{2,63}$/', strtoupper($code)) === 1
-                ) {
-                    $extensions = ['code' => strtoupper($code)] + $extensions;
-                }
-            }
-
-            $instance = is_string($instanceOrStatus)
-                ? $instanceOrStatus
-                : null;
-
-            if (is_int($instanceOrStatus)) {
-                $statusOverride ??= $instanceOrStatus;
-            } elseif (is_array($instanceOrStatus)) {
-                $extensions = $instanceOrStatus;
-            }
+            $code = ApiErrorCode::fromHttpStatus($statusOverride);
+            $detail = $legacyMessage;
+        } elseif (is_int($instanceOrStatus)) {
+            $statusOverride ??= $instanceOrStatus;
+        } elseif (is_array($instanceOrStatus)) {
+            $extensions = $instanceOrStatus;
         }
 
-        $detail = $detail ?? '';
+        $status = $statusOverride
+            ?? ($code instanceof ApiErrorCode
+                ? $code->defaultHttpStatus()
+                : (ApiErrorCode::tryFrom(strtoupper($code))?->defaultHttpStatus() ?? 422));
 
-        $status = $statusOverride ?? $resolvedCode->defaultHttpStatus();
+        $errors = isset($extensions['errors']) && is_array($extensions['errors'])
+            ? $extensions['errors']
+            : [];
 
-        if ($status < 400 || $status > 599) {
-            throw new \InvalidArgumentException(
-                "HTTP error status tidak valid: {$status}."
-            );
-        }
-
-        $payload = [
-            'type'   => $resolvedCode->typeUri(),
-            'title'  => $resolvedCode->defaultTitle(),
-            'status' => $status,
-            'detail' => $detail,
-        ];
-
-        if ($instance !== null && $instance !== '') {
-            $payload['instance'] = $instance;
-        }
-
-        // Extensions tidak boleh menimpa properti standar RFC 9457.
-        $payload += $extensions;
-
-        return $this->response
-            ->setStatusCode($status)
-            ->setContentType('application/problem+json')
-            ->setJSON($payload);
+        return ProblemDetails::respond(
+            $this->response,
+            $this->request,
+            $code,
+            $status,
+            (string) ($detail ?? ''),
+            $errors,
+        );
     }
 
-    /**
-     * Validasi ID bilangan bulat positif tanpa awalan nol.
-     */
     protected function validId(mixed $id): ?int
     {
         if (is_int($id)) {
