@@ -7,12 +7,32 @@ namespace Modules\Finance\Controllers\API\V1;
 use App\Core\ApiController;
 use CodeIgniter\HTTP\ResponseInterface;
 use Config\Database;
+use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Finance\Services\FinanceService;
 use RuntimeException;
 use Throwable;
 
 class FinanceApiController extends ApiController
 {
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     /**
      * GET /api/v1/pharmacy/finance/supplier-payments
      */
@@ -245,8 +265,11 @@ class FinanceApiController extends ApiController
         string $errorMessage
     ): ResponseInterface {
         try {
-            $db      = Database::connect('pharmacy');
-            $builder = $db->table($table);
+            $tenant = $this->currentTenant();
+            $db = Database::connect(config(DatabaseConnect::class)->con);
+            $builder = $db->table($table)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id']);
 
             $dateFrom = trim((string) $this->request->getGet('date_from'));
             $dateTo   = trim((string) $this->request->getGet('date_to'));
