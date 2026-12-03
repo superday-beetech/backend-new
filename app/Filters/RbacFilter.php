@@ -32,6 +32,7 @@ declare(strict_types=1);
 
 namespace App\Filters;
 
+use App\Enum\ApiErrorCode;
 use CodeIgniter\Events\Events;
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\IncomingRequest;
@@ -63,7 +64,7 @@ final class RbacFilter implements FilterInterface
         503 => 'Layanan sementara tidak tersedia.',
     ];
 
-    /** @var WeakMap<object, bool>|null */
+    /** @var WeakMap<object, array<string,bool>>|null signature argumen => sudah lolos */
     private static ?WeakMap $checked = null;
 
     /**
@@ -76,10 +77,21 @@ final class RbacFilter implements FilterInterface
             return is_cli() ? null : service('response')->setStatusCode(400);
         }
 
-        self::$checked ??= new WeakMap();
+        /* self::$checked ??= new WeakMap();
 
         if (self::$checked[$request] ?? false) {
             return null; // sudah lolos di filter lain pada request ini
+        } */
+
+        self::$checked ??= new WeakMap();
+
+        // Lolos tanpa argumen tidak boleh melewati 'rbac:permission.spesifik'.
+        $signature = is_array($arguments)
+            ? implode('|', array_map(static fn ($a): string => strtolower(trim((string) $a)), $arguments))
+            : '';
+
+        if ((self::$checked[$request] ?? [])[$signature] ?? false) {
+            return null; // permission yang sama sudah lolos pada request ini
         }
 
         /** @var RbacConfig $cfg */
@@ -93,8 +105,12 @@ final class RbacFilter implements FilterInterface
             return $this->deny($request, $cfg, 'rbac_error', 503);
         }
 
-        if ($result === null) {
+        /* if ($result === null) {
             self::$checked[$request] = true;
+        } */
+
+        if ($result === null) {
+            self::$checked[$request] = (self::$checked[$request] ?? []) + [$signature => true];
         }
 
         return $result;
@@ -113,13 +129,24 @@ final class RbacFilter implements FilterInterface
     {
         $method = strtoupper($request->getMethod());
         $path   = $this->normalizePath((string) $request->getPath(), $cfg);
-        $routed = service('router')->controllerName();
+        /* $routed = service('router')->controllerName();
 
         if (is_string($routed) && is_subclass_of(ltrim($routed, '\\'), \App\Libraries\DynamicRouterBase::class)) {
             return null; // keputusan sepenuhnya di AccessChecker (registry, fail-closed)
         }
         if ($path === null) {
             return $this->deny($request, $cfg, 'malformed_path', 400);
+        }
+ */
+
+        if ($path === null) {
+            return $this->deny($request, $cfg, 'malformed_path', 400);
+        }
+
+        $routed = service('router')->controllerName();
+
+        if (is_string($routed) && is_subclass_of(ltrim($routed, '\\'), \App\Libraries\DynamicRouterBase::class)) {
+            return null; // keputusan sepenuhnya di AccessChecker (registry, fail-closed)
         }
 
         foreach ($cfg->publicPatterns as $pattern) {
@@ -248,12 +275,7 @@ final class RbacFilter implements FilterInterface
      */
     private function resolveUser(IncomingRequest $request): ?User
     {
-        $resolver = new AuthenticationResolver(
-            $request,
-            config(AuthPolicy::class)
-        );
-
-        return $resolver->getAuthenticatedUser();
+        return service('authResolver')->getAuthenticatedUser();
     }
 
     private function logout(): void
@@ -379,7 +401,7 @@ final class RbacFilter implements FilterInterface
             ->setHeader('Cache-Control', 'no-store');
 
         if ($this->wantsJson($request, $cfg)) {
-            $body = ['status' => false, 'message' => $message];
+            /* $body = ['status' => false, 'message' => $message];
 
             // Detail hanya di non-production untuk memudahkan debugging.
             if (ENVIRONMENT !== 'production') {
@@ -387,7 +409,26 @@ final class RbacFilter implements FilterInterface
                 $body['required_permission'] = $permission;
             }
 
-            return $response->setJSON($body);
+            return $response->setJSON($body); */
+
+            $code = ApiErrorCode::fromHttpStatus($status);
+
+            $body = [
+                'type'   => $code->typeUri(),
+                'title'  => $code->defaultTitle(),
+                'status' => $status,
+                'detail' => $message,
+            ];
+
+            // Detail hanya di non-production untuk memudahkan debugging.
+            if (ENVIRONMENT !== 'production') {
+                $body['reason']              = $reason;
+                $body['required_permission'] = $permission;
+            }
+
+            return $response
+                ->setContentType('application/problem+json')
+                ->setJSON($body);
         }
 
         return $response->setContentType('text/plain')->setBody($message);
