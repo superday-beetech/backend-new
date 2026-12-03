@@ -126,11 +126,16 @@ class DomainException extends RuntimeException
             401 => ApiErrorCode::UNAUTHENTICATED,
             403 => ApiErrorCode::FORBIDDEN,
             404 => ApiErrorCode::NOT_FOUND,
+            405 => ApiErrorCode::METHOD_NOT_ALLOWED,
             409 => ApiErrorCode::CONFLICT,
             410 => ApiErrorCode::GONE,
+            413 => ApiErrorCode::PAYLOAD_TOO_LARGE,
+            415 => ApiErrorCode::UNSUPPORTED_MEDIA_TYPE,
             422 => ApiErrorCode::VALIDATION_ERROR,
             429 => ApiErrorCode::TOO_MANY_REQUESTS,
+            502 => ApiErrorCode::BAD_GATEWAY,
             503 => ApiErrorCode::SERVICE_UNAVAILABLE,
+            504 => ApiErrorCode::GATEWAY_TIMEOUT,
             default => $statusCode >= 500
                 ? ApiErrorCode::INTERNAL_SERVER_ERROR
                 : ApiErrorCode::DOMAIN_ERROR,
