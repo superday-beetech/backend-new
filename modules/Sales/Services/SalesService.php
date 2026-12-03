@@ -1552,8 +1552,9 @@ class SalesService
                  FROM sales
                  WHERE id = ?
                    AND organization_id = ?
+                   AND organization_unit_id = ?
                  FOR UPDATE',
-                [$saleId, $branch['organization_id']]
+                [$saleId, $branch['organization_id'], $branch['unit_id']]
             )->getRowArray();
 
             if (!$sale) {
