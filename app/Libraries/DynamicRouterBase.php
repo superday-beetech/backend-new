@@ -145,10 +145,7 @@ abstract class DynamicRouterBase extends Controller
         );
 
         // 5. Autentikasi.
-        $this->authenticationResolver = new AuthenticationResolver(
-            $request,
-            $this->authPolicy
-        );
+         $this->authenticationResolver = service('authResolver');
 
         // 6. Otorisasi.
         $this->accessChecker = new AccessChecker(
