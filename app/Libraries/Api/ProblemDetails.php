@@ -107,8 +107,8 @@ final class ProblemDetails
             ->setHeader('Cache-Control', 'no-store')
             ->setStatusCode($status)
             ->setHeader('X-Request-ID', $requestId)
-            ->setContentType('application/problem+json', 'UTF-8')
-            ->setJSON($payload);
+            ->setJSON($payload)
+            ->setContentType('application/problem+json', 'UTF-8');
     }
 
     /**
