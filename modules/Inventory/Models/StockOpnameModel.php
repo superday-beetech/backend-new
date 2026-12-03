@@ -12,6 +12,8 @@ class StockOpnameModel extends MasterModel
 
     protected $allowedFields = [
         'opname_number',
+        'organization_id',
+        'organization_unit_id',
         'opname_date',
         'status',
         'notes',
