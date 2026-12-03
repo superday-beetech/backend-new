@@ -402,8 +402,10 @@ class SalesService
                  FROM sale_sync_requests
                  WHERE user_id = ?
                    AND idempotency_key = ?
+                   AND organization_id = ?
+                   AND organization_unit_id = ?
                  FOR UPDATE',
-                [$userId, $idempotencyKey]
+                [$userId, $idempotencyKey, $branch['organization_id'], $branch['unit_id']]
             )->getRowArray();
 
             if (!$request) {
@@ -433,6 +435,8 @@ class SalesService
 
             $updated = $this->db->table('sale_sync_requests')
                 ->where('id', (int) $request['id'])
+                ->where('organization_id', $branch['organization_id'])
+                ->where('organization_unit_id', $branch['unit_id'])
                 ->where('sale_id', null)
                 ->update([
                     'sale_id'    => $saleId,
@@ -566,8 +570,10 @@ class SalesService
              FROM sale_sync_requests
              WHERE user_id = ?
                AND idempotency_key = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$userId, $idempotencyKey]
+                [$userId, $idempotencyKey, $branch['organization_id'], $branch['unit_id']]
             )->getRowArray();
 
             if (!$request) {
@@ -609,6 +615,8 @@ class SalesService
 
             $updated = $this->db->table('sale_sync_requests')
                 ->where('id', (int) $request['id'])
+                ->where('organization_id', $branch['organization_id'])
+                ->where('organization_unit_id', $branch['unit_id'])
                 ->where('sale_id', null)
                 ->update([
                     'sale_id'    => $resultSaleId,
