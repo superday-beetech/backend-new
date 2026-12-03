@@ -1719,6 +1719,11 @@ class SalesService
         } */
         $this->assertSaleAccess($sale, $userId, false);
 
+        $batchUnitCondition = $this->policy->allowUnassignedStock
+            ? '(pb.organization_unit_id = ' . (int) $sale['organization_unit_id']
+                . ' OR pb.organization_unit_id IS NULL)'
+            : 'pb.organization_unit_id = ' . (int) $sale['organization_unit_id'];
+
         $sale['items'] = $this->db->table('sale_items si')
             ->select('
                 si.*,
@@ -1735,7 +1740,7 @@ class SalesService
                 'product_batches pb',
                 'pb.id = si.batch_id'
                     . ' AND pb.organization_id = ' . (int) $sale['organization_id']
-                    . ' AND pb.organization_unit_id = ' . (int) $sale['organization_unit_id'],
+                    . ' AND ' . $batchUnitCondition,
                 'left',
                 false
             )
