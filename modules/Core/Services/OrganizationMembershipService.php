@@ -188,17 +188,6 @@ class OrganizationMembershipService
 
         $this->validateUnits($organizationId, $unitIds);
 
-        $existing = $this->memberships
-            ->where('organization_id', $organizationId)
-            ->where('user_id', $payload['user_id'])
-            ->first();
-
-        if ($existing) {
-            throw DomainException::conflict(
-                'User sudah terdaftar dalam organisasi ini.'
-            );
-        }
-
         $defaultUnitId = $this->resolveDefaultUnitId(
             $data,
             $unitIds,
@@ -210,6 +199,19 @@ class OrganizationMembershipService
         $this->db->transBegin();
 
         try {
+            $this->lockUsers([(int) $payload['user_id']]);
+
+            $existing = $this->memberships
+                ->where('organization_id', $organizationId)
+                ->where('user_id', $payload['user_id'])
+                ->first();
+
+            if ($existing) {
+                throw DomainException::conflict(
+                    'User sudah terdaftar dalam organisasi ini.'
+                );
+            }
+
             // Default organization bersifat global per user, bukan per organisasi.
             if ((int) $payload['is_default'] === 1) {
                 $this->db->table('core_organization_memberships')
@@ -268,20 +270,6 @@ class OrganizationMembershipService
 
         $payload = $this->normalizeData($data, false);
 
-        if (isset($payload['user_id'])) {
-            $existing = $this->memberships
-                ->where('organization_id', $organizationId)
-                ->where('user_id', $payload['user_id'])
-                ->where('id !=', $membershipId)
-                ->first();
-
-            if ($existing) {
-                throw DomainException::conflict(
-                    'User sudah terdaftar dalam organisasi ini.'
-                );
-            }
-        }
-
         $hasUnitUpdate = array_key_exists('unit_ids', $data)
             || array_key_exists('unit_id', $data);
 
@@ -328,6 +316,22 @@ class OrganizationMembershipService
         $this->db->transBegin();
 
         try {
+            $this->lockUsers([$oldUserId, $targetUserId]);
+
+            if ($targetUserId !== $oldUserId) {
+                $existing = $this->memberships
+                    ->where('organization_id', $organizationId)
+                    ->where('user_id', $targetUserId)
+                    ->where('id !=', $membershipId)
+                    ->first();
+
+                if ($existing) {
+                    throw DomainException::conflict(
+                        'User sudah terdaftar dalam organisasi ini.'
+                    );
+                }
+            }
+
             if ($willBeDefault) {
                 $this->db->table('core_organization_memberships')
                     ->where('user_id', $targetUserId)
@@ -393,13 +397,60 @@ class OrganizationMembershipService
             );
         }
 
-        return $this->memberships->update(
-            $membershipId,
-            [
-                'status' => 'inactive',
-                'is_default' => 0,
-            ]
-        );
+        $this->db->transBegin();
+
+        try {
+            $this->lockUsers([(int) $membership['user_id']]);
+
+            $updated = $this->memberships->update(
+                $membershipId,
+                [
+                    'status' => 'inactive',
+                    'is_default' => 0,
+                ]
+            );
+
+            if (!$updated) {
+                throw new RuntimeException($this->getModelErrors());
+            }
+
+            $this->commitOrFail('Gagal menonaktifkan membership.');
+
+            return true;
+        } catch (Throwable $e) {
+            $this->db->transRollback();
+            throw $e;
+        }
+    }
+
+    /**
+     * Serialize membership mutations per user. The users row is the stable
+     * lock target even when the user has no membership in this organization.
+     *
+     * @param array<int, int> $userIds
+     */
+    private function lockUsers(array $userIds): void
+    {
+        $userIds = array_values(array_unique(array_filter(
+            array_map('intval', $userIds),
+            static fn (int $id): bool => $id > 0
+        )));
+        sort($userIds);
+
+        if ($userIds === []) {
+            throw DomainException::validation('User ID untuk penguncian tidak valid.');
+        }
+
+        $rows = $this->db->query(
+            'SELECT id FROM users WHERE id IN (' .
+                implode(',', array_fill(0, count($userIds), '?')) .
+                ') ORDER BY id FOR UPDATE',
+            $userIds
+        )->getResultArray();
+
+        if (count($rows) !== count($userIds)) {
+            throw DomainException::notFound('User tidak ditemukan.');
+        }
     }
 
     private function normalizeData(
