@@ -8,16 +8,24 @@ use App\Core\ApiController;
 use App\Enum\ApiErrorCode;
 use CodeIgniter\HTTP\RequestInterface;
 use CodeIgniter\HTTP\ResponseInterface;
+use DomainException;
 use InvalidArgumentException;
+use Modules\Sales\Exceptions\BusinessRuleException;
+use Modules\Sales\Exceptions\ConflictException;
+use Modules\Sales\Exceptions\InsufficientStockException;
+use Modules\Sales\Exceptions\SaleAccessDeniedException;
+use Modules\Sales\Exceptions\SaleNotFoundException;
 use Modules\Sales\Services\SalesService;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Throwable;
-use DomainException;
+use Modules\Core\Exceptions\DomainException as CoreDomainException;
 
 class SalesApiController extends ApiController
 {
     protected SalesService $salesService;
+
+    private string $requestId = '';
 
     private const SETTLEMENT_MODES = [
         'paid',
@@ -34,12 +42,17 @@ class SalesApiController extends ApiController
         'other',
     ];
 
+    // Sama dengan batas di SaleNumberService::MAX_NUMBER_LENGTH.
+    private const MAX_MANUAL_NUMBER_LENGTH = 50;
+
     public function initController(
         RequestInterface $request,
         ResponseInterface $response,
         LoggerInterface $logger
     ) {
         parent::initController($request, $response, $logger);
+
+        $this->initRequestId();
 
         $this->salesService = new SalesService();
     }
@@ -49,23 +62,28 @@ class SalesApiController extends ApiController
     // =========================================================
     public function index()
     {
+        $userId = $this->requireAuth();
+
+        if ($userId < 1) {
+            return $this->unauthenticatedResponse();
+        }
+
         try {
             $result = $this->salesService->getSales([
-                'page'     => $this->request->getGet('page'),
-                'per_page' => $this->request->getGet('per_page'),
-                'search'   => $this->request->getGet('search'),
-                'status'   => $this->request->getGet('status'),
-            ]);
+    'page'     => $this->request->getGet('page'),
+    'per_page' => $this->request->getGet('per_page'),
+    'search'   => $this->request->getGet('search'),
+    'status'   => $this->request->getGet('status'),
+], $userId);
 
             return $this->apiOk(
                 $result,
                 'Data penjualan berhasil dimuat.'
             );
         } catch (Throwable $e) {
-            $this->logError('index', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
+            return $this->failFromException(
+                'index',
+                $e,
                 'Gagal memuat data penjualan.'
             );
         }
@@ -76,17 +94,23 @@ class SalesApiController extends ApiController
     // =========================================================
     public function show($id = null)
     {
+        $userId = $this->requireAuth();
+
+        if ($userId < 1) {
+            return $this->unauthenticatedResponse();
+        }
+
         $saleId = $this->normalizeId($id);
 
         if ($saleId === null) {
-            return $this->apiFail(
-                ApiErrorCode::INVALID_ID,
-                'ID penjualan tidak valid.'
-            );
+            return $this->invalidIdResponse();
         }
 
         try {
-            $sale = $this->salesService->getSaleDetail($saleId);
+            $sale = $this->salesService->getSaleDetail(
+                $saleId,
+                $userId
+            );
 
             if (!$sale) {
                 return $this->apiFail(
@@ -100,13 +124,11 @@ class SalesApiController extends ApiController
                 'Detail penjualan berhasil dimuat.'
             );
         } catch (Throwable $e) {
-            $this->logError('show', $e, [
-                'sale_id' => $saleId,
-            ]);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Gagal memuat detail penjualan.'
+            return $this->failFromException(
+                'show',
+                $e,
+                'Gagal memuat detail penjualan.',
+                ['sale_id' => $saleId]
             );
         }
     }
@@ -148,7 +170,10 @@ class SalesApiController extends ApiController
                 $userId
             );
 
-            $sale = $this->salesService->getSaleDetail($saleId);
+            $sale = $this->salesService->getSaleDetail(
+                $saleId,
+                $userId
+            );
 
             if (!$sale) {
                 $this->logError(
@@ -170,21 +195,10 @@ class SalesApiController extends ApiController
                 'Draft penjualan berhasil dibuat.',
                 201
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
         } catch (Throwable $e) {
-            $this->logError('create', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
+            return $this->failFromException(
+                'create',
+                $e,
                 'Terjadi kesalahan saat membuat penjualan.'
             );
         }
@@ -226,10 +240,10 @@ class SalesApiController extends ApiController
             );
         }
 
-        if (strlen($idempotencyKey) > 128) {
+        if (!$this->isValidIdempotencyKey($idempotencyKey)) {
             return $this->apiFail(
                 ApiErrorCode::BAD_REQUEST,
-                'Idempotency-Key maksimal 128 karakter.'
+                'Idempotency-Key tidak valid (maksimal 128 karakter: huruf, angka, titik, garis bawah, titik dua, tanda hubung).'
             );
         }
 
@@ -238,14 +252,22 @@ class SalesApiController extends ApiController
                 $data['payment']
             );
 
+            // Data pembayaran tidak ikut dikirim sebagai data penjualan
+            // (menghindari hash ganda dan data pembayaran mentah di payload).
+            $saleData = $data;
+            unset($saleData['payment']);
+
             $saleId = $this->salesService->checkout(
-                $data,
+                $saleData,
                 $payment,
                 $userId,
                 $idempotencyKey
             );
 
-            $sale = $this->salesService->getSaleDetail($saleId);
+            $sale = $this->salesService->getSaleDetail(
+                $saleId,
+                $userId
+            );
 
             if (!$sale) {
                 $this->logError(
@@ -267,21 +289,10 @@ class SalesApiController extends ApiController
                 'Penjualan berhasil diselesaikan.',
                 201
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
         } catch (Throwable $e) {
-            $this->logError('checkout', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
+            return $this->failFromException(
+                'checkout',
+                $e,
                 'Terjadi kesalahan saat menyelesaikan penjualan.'
             );
         }
@@ -290,6 +301,10 @@ class SalesApiController extends ApiController
     // =========================================================
     // GET/POST generate number (existing endpoint)
     // =========================================================
+    /**
+     * @deprecated Hanya pratinjau acak, bukan nomor yang direservasi, dan
+     *             formatnya berbeda dari nomor asli. Gunakan reserveNumber().
+     */
     public function generateNumber()
     {
         $userId = $this->requireAuth();
@@ -299,17 +314,16 @@ class SalesApiController extends ApiController
         }
 
         try {
-            $saleNumber = $this->salesService->previewSaleNumber();
+            $saleNumber = $this->salesService->generateSaleNumber();
 
             return $this->apiOk(
                 ['sale_number' => $saleNumber],
                 'Nomor transaksi berhasil dibuat.'
             );
         } catch (Throwable $e) {
-            $this->logError('generateNumber', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
+            return $this->failFromException(
+                'generateNumber',
+                $e,
                 'Gagal membuat nomor transaksi.'
             );
         }
@@ -318,7 +332,6 @@ class SalesApiController extends ApiController
     // =========================================================
     // POST /api/v1/sales/sales-api/reserve-number
     // =========================================================
-
     public function reserveNumber()
     {
         $userId = $this->requireAuth();
@@ -363,10 +376,14 @@ class SalesApiController extends ApiController
             $manualNumber = null;
         }
 
-        if ($manualNumber !== null && strlen($manualNumber) > 100) {
+        if (
+            $manualNumber !== null
+            && strlen($manualNumber) > self::MAX_MANUAL_NUMBER_LENGTH
+        ) {
             return $this->apiFail(
                 ApiErrorCode::VALIDATION_ERROR,
-                'Nomor transaksi terlalu panjang.'
+                'Nomor transaksi maksimal '
+                . self::MAX_MANUAL_NUMBER_LENGTH . ' karakter.'
             );
         }
 
@@ -381,103 +398,14 @@ class SalesApiController extends ApiController
                 $reservation,
                 'Nomor transaksi berhasil direservasi.'
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
-        } catch (RuntimeException $e) {
-            // Kesalahan runtime tidak otomatis berarti konflik bisnis.
-            $this->logError('reserveNumber', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Gagal memproses reservasi nomor transaksi.'
-            );
         } catch (Throwable $e) {
-            $this->logError('reserveNumber', $e);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Terjadi kesalahan internal saat reservasi nomor transaksi.'
+            return $this->failFromException(
+                'reserveNumber',
+                $e,
+                'Terjadi kesalahan saat reservasi nomor transaksi.'
             );
         }
     }
-
-    /*  public function reserveNumber()
-     {
-         $userId = $this->requireAuth();
-
-         if ($userId < 1) {
-             return $this->unauthenticatedResponse();
-         }
-
-         $data = $this->getRequestData();
-
-         if (!is_array($data)) {
-             return $this->apiFail(
-                 ApiErrorCode::BAD_REQUEST,
-                 'Format request tidak valid.'
-             );
-         }
-
-         $reservationKey = trim(
-             (string) ($data['reservation_key'] ?? '')
-         );
-
-         $manualNumber = isset($data['sale_number'])
-             ? trim((string) $data['sale_number'])
-             : null;
-
-         if ($reservationKey === '') {
-             return $this->apiFail(
-                 ApiErrorCode::VALIDATION_ERROR,
-                 'Reservation key wajib dikirim.'
-             );
-         }
-
-         try {
-             $reservation = $this->salesService->reserveSaleNumber(
-                 $reservationKey,
-                 $userId,
-                 $manualNumber
-             );
-
-             return $this->apiOk(
-                 $reservation,
-                 'Nomor transaksi berhasil direservasi.'
-             );
-         } catch (DomainException $e) {
-             return $this->apiFail(
-                 ApiErrorCode::CONFLICT,
-                 $e->getMessage()
-             );
-         } catch (InvalidArgumentException $e) {
-             return $this->apiFail(
-                 ApiErrorCode::VALIDATION_ERROR,
-                 $e->getMessage()
-             );
-         } catch (RuntimeException $e) {
-             $this->logError('reserveNumber', $e);
-
-             return $this->apiFail(
-                 ApiErrorCode::CONFLICT,
-                 $e->getMessage()
-             );
-         } catch (Throwable $e) {
-             $this->logError('reserveNumber', $e);
-
-             return $this->apiFail(
-                 ApiErrorCode::INTERNAL_SERVER_ERROR,
-                 'Terjadi kesalahan internal saat reservasi nomor transaksi.'
-             );
-         }
-     } */
 
     // =========================================================
     // POST /api/v1/sales/sales-api/{id}/post
@@ -511,16 +439,30 @@ class SalesApiController extends ApiController
                 : $data;
 
             $payment = $this->paymentFromRequest($paymentData);
+            $idempotencyKey = $this->request->getHeaderLine('Idempotency-Key');
+
 
             $this->salesService->postSale(
                 $saleId,
                 $payment,
+                $userId,
+                $idempotencyKey
+            );
+
+            $sale = $this->salesService->getSaleDetail(
+                $saleId,
                 $userId
             );
 
-            $sale = $this->salesService->getSaleDetail($saleId);
-
             if (!$sale) {
+                $this->logError(
+                    'post.detail',
+                    new RuntimeException(
+                        'Posting berhasil tetapi detail tidak ditemukan.'
+                    ),
+                    ['sale_id' => $saleId]
+                );
+
                 return $this->apiFail(
                     ApiErrorCode::INTERNAL_SERVER_ERROR,
                     'Penjualan berhasil diposting tetapi detail gagal dimuat.'
@@ -531,24 +473,12 @@ class SalesApiController extends ApiController
                 $sale,
                 'Penjualan berhasil diposting.'
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
         } catch (Throwable $e) {
-            $this->logError('post', $e, [
-                'sale_id' => $saleId,
-            ]);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Terjadi kesalahan saat memposting penjualan.'
+            return $this->failFromException(
+                'post',
+                $e,
+                'Terjadi kesalahan saat memposting penjualan.',
+                ['sale_id' => $saleId]
             );
         }
     }
@@ -573,30 +503,18 @@ class SalesApiController extends ApiController
         try {
             $this->salesService->holdSale($saleId, $userId);
 
-            $sale = $this->salesService->getSaleDetail($saleId);
-
-            return $this->apiOk(
-                $sale,
+            return $this->saleResponse(
+                'hold',
+                $saleId,
+                $userId,
                 'Transaksi berhasil ditahan.'
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
         } catch (Throwable $e) {
-            $this->logError('hold', $e, [
-                'sale_id' => $saleId,
-            ]);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Terjadi kesalahan saat menahan transaksi.'
+            return $this->failFromException(
+                'hold',
+                $e,
+                'Terjadi kesalahan saat menahan transaksi.',
+                ['sale_id' => $saleId]
             );
         }
     }
@@ -621,30 +539,18 @@ class SalesApiController extends ApiController
         try {
             $this->salesService->resumeSale($saleId, $userId);
 
-            $sale = $this->salesService->getSaleDetail($saleId);
-
-            return $this->apiOk(
-                $sale,
+            return $this->saleResponse(
+                'resume',
+                $saleId,
+                $userId,
                 'Transaksi berhasil dilanjutkan.'
             );
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
-            );
         } catch (Throwable $e) {
-            $this->logError('resume', $e, [
-                'sale_id' => $saleId,
-            ]);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Terjadi kesalahan saat melanjutkan transaksi.'
+            return $this->failFromException(
+                'resume',
+                $e,
+                'Terjadi kesalahan saat melanjutkan transaksi.',
+                ['sale_id' => $saleId]
             );
         }
     }
@@ -678,32 +584,25 @@ class SalesApiController extends ApiController
                 $restoreHeld
             );
 
-            $sale = $this->salesService->getSaleDetail($saleId);
-
             $message = $restoreHeld
                 ? 'Transaksi dikembalikan ke daftar tertahan.'
                 : 'Transaksi berhasil dibatalkan.';
 
-            return $this->apiOk($sale, $message);
-        } catch (DomainException $e) {
-            return $this->apiFail(
-                ApiErrorCode::CONFLICT,
-                $e->getMessage()
-            );
-        } catch (InvalidArgumentException | RuntimeException $e) {
-            return $this->apiFail(
-                ApiErrorCode::VALIDATION_ERROR,
-                $e->getMessage()
+            return $this->saleResponse(
+                'cancel',
+                $saleId,
+                $userId,
+                $message
             );
         } catch (Throwable $e) {
-            $this->logError('cancel', $e, [
-                'sale_id'     => $saleId,
-                'restore_held' => $restoreHeld,
-            ]);
-
-            return $this->apiFail(
-                ApiErrorCode::INTERNAL_SERVER_ERROR,
-                'Terjadi kesalahan saat membatalkan penjualan.'
+            return $this->failFromException(
+                'cancel',
+                $e,
+                'Terjadi kesalahan saat membatalkan penjualan.',
+                [
+                    'sale_id'      => $saleId,
+                    'restore_held' => $restoreHeld,
+                ]
             );
         }
     }
@@ -711,6 +610,104 @@ class SalesApiController extends ApiController
     // =========================================================
     // HELPERS
     // =========================================================
+
+    /**
+     * Respons detail setelah perubahan status berhasil.
+     * Perubahan sudah ter-commit; gagal memuat detail dilaporkan sebagai 500
+     * dengan pesan yang jelas, bukan data kosong.
+     */
+    private function saleResponse(
+        string $action,
+        int $saleId,
+        int $userId,
+        string $message
+    ) {
+        $sale = $this->salesService->getSaleDetail($saleId, $userId);
+
+        if (!$sale) {
+            $this->logError(
+                $action . '.detail',
+                new RuntimeException(
+                    'Perubahan status berhasil tetapi detail tidak ditemukan.'
+                ),
+                ['sale_id' => $saleId]
+            );
+
+            return $this->apiFail(
+                ApiErrorCode::INTERNAL_SERVER_ERROR,
+                'Perubahan berhasil diproses tetapi detail gagal dimuat.'
+            );
+        }
+
+        return $this->apiOk($sale, $message);
+    }
+
+    /**
+     * Pemetaan tunggal exception service menjadi respons API.
+     *
+     * Urutan penting: kelas turunan harus diperiksa sebelum induknya.
+     * Exception di luar daftar (termasuk RuntimeException biasa dan error
+     * database) adalah kegagalan sistem: dicatat di log, pesan generik ke klien.
+     */
+    private function failFromException(
+        string $action,
+        Throwable $e,
+        string $fallbackMessage,
+        array $context = []
+    ) {
+        // Exception domain modul Core (mis. organizationContext) dan
+        // \DomainException ditangani handler terpusat ApiController.
+        if ($e instanceof CoreDomainException || $e instanceof DomainException) {
+            return $this->handleException($e, $fallbackMessage);
+        }
+
+        if ($e instanceof SaleNotFoundException) {
+            return $this->apiFail(
+                ApiErrorCode::NOT_FOUND,
+                $e->getMessage()
+            );
+        }
+
+        if ($e instanceof SaleAccessDeniedException) {
+            return $this->apiFail(
+                ApiErrorCode::FORBIDDEN,
+                $e->getMessage()
+            );
+        }
+
+        // InsufficientStockException turunan BusinessRuleException,
+        // jadi harus diperiksa lebih dulu.
+        if (
+            $e instanceof InsufficientStockException
+            || $e instanceof ConflictException
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage()
+            );
+        }
+
+        if ($e instanceof BusinessRuleException) {
+            return $this->apiFail(
+                ApiErrorCode::DOMAIN_ERROR,
+                $e->getMessage()
+            );
+        }
+
+        if ($e instanceof InvalidArgumentException) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                $e->getMessage()
+            );
+        }
+
+        $this->logError($action, $e, $context);
+
+        return $this->apiFail(
+            ApiErrorCode::INTERNAL_SERVER_ERROR,
+            $fallbackMessage
+        );
+    }
 
     private function requireAuth(): int
     {
@@ -769,6 +766,11 @@ class SalesApiController extends ApiController
         );
 
         return $key === '' ? null : $key;
+    }
+
+    private function isValidIdempotencyKey(string $key): bool
+    {
+        return preg_match('/^[A-Za-z0-9._:-]{1,128}$/D', $key) === 1;
     }
 
     private function paymentFromRequest(array $data): array
@@ -880,22 +882,40 @@ class SalesApiController extends ApiController
         return $value === '' ? null : $value;
     }
 
+    /**
+     * Satu request ID untuk controller dan service (log berkorelasi),
+     * dikirim balik di header respons agar bisa dilaporkan klien.
+     * Nilai dari klien hanya dipakai bila formatnya aman untuk log.
+     */
+    private function initRequestId(): void
+    {
+        $incoming = trim(
+            $this->request->getHeaderLine('X-Request-Id')
+        );
+
+        $this->requestId = preg_match(
+            '/^[A-Za-z0-9._:-]{8,64}$/D',
+            $incoming
+        ) === 1
+            ? $incoming
+            : bin2hex(random_bytes(8));
+
+        $_SERVER['HTTP_X_REQUEST_ID'] = $this->requestId;
+
+        $this->response->setHeader('X-Request-Id', $this->requestId);
+    }
+
     private function logError(
         string $action,
         Throwable $e,
         array $context = []
     ): void {
-        $requestId = $this->request->getHeaderLine('X-Request-Id');
-
-        if ($requestId === '') {
-            $requestId = bin2hex(random_bytes(8));
-        }
-
         log_message('error', '[SalesApiController] {payload}', [
             'payload' => json_encode([
                 'controller' => self::class,
                 'action'     => $action,
-                'request_id' => $requestId,
+                'request_id' => $this->requestId,
+                'user_id'    => (int) (auth()->id() ?? 0),
                 'context'    => $context,
                 'message'    => $e->getMessage(),
                 'class'      => get_class($e),
