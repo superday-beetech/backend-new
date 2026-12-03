@@ -84,11 +84,9 @@ class SalesService
             throw new RuntimeException('Konfigurasi priceMode tidak valid.');
         }
 
-        /* if (!in_array($this->policy->saleAccessPolicy, ['any', 'creator'], true)) {
+        if (!in_array($this->policy->saleAccessPolicy, ['any', 'creator'], true)) {
             throw new RuntimeException('Konfigurasi saleAccessPolicy tidak valid.');
         }
- */
-
 
         if ($db === null) {
             $dbGroup = config(DatabaseConnect::class);
