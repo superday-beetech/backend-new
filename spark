@@ -3,18 +3,19 @@
 
 declare(strict_types=1);
 
-/**
- * CodeIgniter 4 command-line entry point.
- *
- * This repository contains the application configuration but did not contain
- * the standard project-root Spark launcher. Keep this minimal launcher aligned
- * with the installed CI4 framework.
+/*
+ * --------------------------------------------------------------------
+ * CodeIgniter 4 CLI front controller
+ * --------------------------------------------------------------------
  */
 
 define('FCPATH', __DIR__ . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR);
 
 chdir(__DIR__);
 
-require 'vendor/codeigniter4/framework/system/Boot.php';
+require FCPATH . '../vendor/autoload.php';
+require FCPATH . '../app/Config/Paths.php';
 
-exit(CodeIgniter\Boot::bootSpark(Config\Paths::class));
+$paths = new Config\Paths();
+
+exit(CodeIgniter\Boot::bootSpark($paths));
