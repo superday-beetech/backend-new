@@ -164,6 +164,10 @@ class SalesApiController extends ApiController
             );
         }
 
+        if ($denied = $this->authorizeSaleInput($data, [], $userId)) {
+            return $denied;
+        }
+
         try {
             $saleId = $this->salesService->createDraft(
                 $data,
@@ -258,6 +262,10 @@ class SalesApiController extends ApiController
                 ApiErrorCode::BAD_REQUEST,
                 'Idempotency-Key tidak valid.'
             );
+        }
+
+        if ($denied = $this->authorizeSaleInput($data, [], $userId)) {
+            return $denied;
         }
 
         try {
@@ -355,6 +363,10 @@ class SalesApiController extends ApiController
             // (menghindari hash ganda dan data pembayaran mentah di payload).
             $saleData = $data;
             unset($saleData['payment']);
+
+            if ($denied = $this->authorizeSaleInput($saleData, $payment, $userId)) {
+                return $denied;
+            }
 
             $saleId = $this->salesService->checkout(
                 $saleData,
@@ -526,6 +538,11 @@ class SalesApiController extends ApiController
                 : $data;
 
             $payment = $this->paymentFromRequest($paymentData);
+
+            if ($denied = $this->authorizeSaleInput([], $payment, $userId)) {
+                return $denied;
+            }
+
             $idempotencyKey = $this->getIdempotencyKey();
 
             if ($idempotencyKey === null) {
@@ -967,6 +984,42 @@ class SalesApiController extends ApiController
         throw new InvalidArgumentException(
             'Nilai payment_confirmed harus berupa boolean.'
         );
+    }
+
+    /**
+     * Izin yang bergantung pada isi request (registry hanya tahu endpoint).
+     */
+    private function authorizeSaleInput(array $saleData, array $payment, int $userId): ?ResponseInterface
+    {
+        $access = service('accessControl');
+
+        if (
+            ($payment['settlement_mode'] ?? 'paid') !== 'paid'
+            && ! $access->hasPermission($userId, 'sales.credit')
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::FORBIDDEN,
+                'Anda tidak berhak membuat transaksi tempo atau piutang.'
+            );
+        }
+
+        $hasDiscount = (float) ($saleData['discount_amount'] ?? 0) > 0;
+
+        foreach ((array) ($saleData['items'] ?? []) as $item) {
+            if (is_array($item) && (float) ($item['discount_amount'] ?? 0) > 0) {
+                $hasDiscount = true;
+                break;
+            }
+        }
+
+        if ($hasDiscount && ! $access->hasPermission($userId, 'sales.discount')) {
+            return $this->apiFail(
+                ApiErrorCode::FORBIDDEN,
+                'Anda tidak berhak memberi diskon.'
+            );
+        }
+
+        return null;
     }
 
     private function nullableString(mixed $value): ?string
