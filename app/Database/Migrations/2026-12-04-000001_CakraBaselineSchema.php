@@ -16,6 +16,7 @@ use RuntimeException;
  */
 class CakraBaselineSchema extends Migration
 {
+    protected $DBGroup = 'default';
     private const TABLES = [
         'auth_access_tokens',
         'auth_groups',
