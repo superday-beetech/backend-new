@@ -241,6 +241,10 @@ class HomesController extends ApiController
                 $update['code'] = trim((string) $update['code']);
 
                 $duplicate = $this->customerModel
+                    ->groupStart()
+                        ->where('organization_id', null)
+                        ->orWhere('organization_id', $organizationId)
+                    ->groupEnd()
                     ->where('code', $update['code'])
                     ->where('id !=', $id)
                     ->first();
@@ -271,7 +275,9 @@ class HomesController extends ApiController
             }
 
             return $this->apiOk(
-                $this->customerModel->find($id),
+                $this->customerModel
+                    ->where('organization_id', $organizationId)
+                    ->find($id),
                 'Pelanggan berhasil diperbarui.'
             );
         } catch (Throwable $e) {
