@@ -310,11 +310,14 @@ class ReturnsService
 
                 // 4. Pastikan detail penerimaan berasal dari receipt retur.
                 $receiptItem = $this->db->query(
-                    'SELECT * FROM goods_receipt_items
-                 WHERE id = ?
-                   AND goods_receipt_id = ?
-                   AND organization_id = ?
-                   AND organization_unit_id = ?
+                    'SELECT gri.*
+                 FROM goods_receipt_items gri
+                 INNER JOIN goods_receipts gr
+                    ON gr.id = gri.goods_receipt_id
+                 WHERE gri.id = ?
+                   AND gri.goods_receipt_id = ?
+                   AND gr.organization_id = ?
+                   AND gr.organization_unit_id = ?
                  FOR UPDATE',
                     [
                         $receiptItemId,
@@ -858,13 +861,15 @@ class ReturnsService
 
             // 1. Validasi detail penerimaan.
             $receiptItem = $this->db->query(
-                'SELECT *
-             FROM goods_receipt_items
-             WHERE id = ?
-               AND goods_receipt_id = ?
-               AND organization_id = ?
-               AND organization_unit_id = ?
-             FOR UPDATE',
+                'SELECT gri.*
+                 FROM goods_receipt_items gri
+                 INNER JOIN goods_receipts gr
+                    ON gr.id = gri.goods_receipt_id
+                 WHERE gri.id = ?
+                   AND gri.goods_receipt_id = ?
+                   AND gr.organization_id = ?
+                   AND gr.organization_unit_id = ?
+                 FOR UPDATE',
                 [
                     $receiptItemId,
                     $receiptId,
@@ -1180,7 +1185,7 @@ class ReturnsService
                 'pri.notes',
                 'p.name AS product_name',
                 'p.sku',
-                'b.batch_number',
+                'pb.batch_number',
             ])
             ->join(
                 'goods_receipt_items gri',
@@ -1188,7 +1193,14 @@ class ReturnsService
                 'left'
             )
             ->join('products p', 'p.id = gri.product_id', 'left')
-            ->join('batches b', 'b.id = pri.batch_id', 'left')
+            ->join(
+                'product_batches pb',
+                'pb.id = pri.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            )
             ->where('pri.purchase_return_id', $returnId)
             ->orderBy('pri.id', 'ASC')
             ->get()
