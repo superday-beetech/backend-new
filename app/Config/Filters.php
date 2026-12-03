@@ -4,6 +4,7 @@ namespace Config;
 
 use App\Filters\ApiAwareCsrfFilter;
 use App\Filters\RbacFilter;
+use App\Filters\ThrottleFilter;
 use CodeIgniter\Config\Filters as BaseFilters;
 use CodeIgniter\Filters\Cors;
 use CodeIgniter\Filters\CSRF;
@@ -32,6 +33,7 @@ class Filters extends BaseFilters
         'csrf'          => ApiAwareCsrfFilter::class,
         'rbac'          => RbacFilter::class,
         'organization-context' => OrganizationContextFilter::class,
+        'throttle'      => ThrottleFilter::class,
         // 'toolbar'       => DebugToolbar::class,
         'honeypot'      => Honeypot::class,
         'invalidchars'  => InvalidChars::class,
