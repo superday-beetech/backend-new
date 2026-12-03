@@ -59,7 +59,8 @@ jobs:
 
       - name: Lint database migrations
         run: |
-          find app/Database/Migrations modules/Core/Database/Migrations -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          find app/Database/Migrations app/Database/Seeds modules/Core/Database/Migrations -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+          php -l spark
 
       - name: Apply cakra baseline migration (MySQL 8.4)
         env:
