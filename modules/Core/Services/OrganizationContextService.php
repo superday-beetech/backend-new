@@ -243,6 +243,15 @@ final class OrganizationContextService
      */
     public function getCurrentContext(int $userId): ?array
     {
+        return service('organizationContextResolver')->resolve($userId);
+    }
+
+    /**
+     * Read and validate the browser session context only.
+     * Token clients must never read or mutate this session slot.
+     */
+    public function getSessionContext(int $userId): ?array
+    {
         if ($userId <= 0) {
             $this->clearContext();
 
@@ -264,16 +273,11 @@ final class OrganizationContextService
             return null;
         }
 
-        $organizationId = (int) $sessionContext['organization_id'];
-        $unitId = isset($sessionContext['unit_id'])
-            ? (int) $sessionContext['unit_id']
-            : null;
-
         try {
             $context = $this->loadOrganizationContext(
                 $userId,
-                $organizationId,
-                $unitId
+                (int) $sessionContext['organization_id'],
+                isset($sessionContext['unit_id']) ? (int) $sessionContext['unit_id'] : null
             );
         } catch (InvalidArgumentException) {
             $this->clearContext();
@@ -283,8 +287,7 @@ final class OrganizationContextService
 
         if (
             $context === null
-            || (int) $context['membership']['id']
-                !== (int) $sessionContext['membership_id']
+            || (int) $context['membership']['id'] !== (int) $sessionContext['membership_id']
         ) {
             $this->clearContext();
 
@@ -292,6 +295,22 @@ final class OrganizationContextService
         }
 
         return $context;
+    }
+
+    /**
+     * Resolve a token client's selected organization without PHP session state.
+     * Both identifiers are untrusted input and are revalidated against membership.
+     */
+    public function getContextForSelection(
+        int $userId,
+        int $organizationId,
+        ?int $unitId = null
+    ): ?array {
+        if ($userId <= 0 || $organizationId <= 0 || ($unitId !== null && $unitId <= 0)) {
+            return null;
+        }
+
+        return $this->loadOrganizationContext($userId, $organizationId, $unitId);
     }
 
     public function clearContext(): void
