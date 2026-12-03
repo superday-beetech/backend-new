@@ -2,6 +2,8 @@
 
 namespace App\Libraries;
 
+use App\Libraries\Api\ProblemDetails;
+
 use App\Libraries\DynamicRouter\AccessChecker;
 use App\Libraries\DynamicRouter\AuthenticationResolver;
 use App\Libraries\DynamicRouter\ControllerScanner;
