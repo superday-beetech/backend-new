@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Modules\Core\Filters;
 
-use App\Libraries\DynamicRouter\AuthenticationResolver;
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\IncomingRequest;
 use CodeIgniter\HTTP\RequestInterface;
@@ -82,12 +81,7 @@ final class OrganizationContextFilter implements FilterInterface
         }
 
         try {
-            $resolver = new AuthenticationResolver(
-                $request,
-                config(AuthPolicy::class)
-            );
-
-            $user = $resolver->getAuthenticatedUser();
+             $user = service('authResolver')->getAuthenticatedUser();
 
             if ($user === null || (int) $user->id <= 0) {
                 return $this->deny(
