@@ -1,39 +1,26 @@
 # Schema inventory: `cakra`
 
-## Scope
+## Snapshot facts
 
-This document describes the primary/authentication database. The source of truth
-for exact columns, indexes, constraints, and row counts is the current schema
-dump and live database inspection; this document is not a replacement for either.
+- Source: `modules/cakra.sql`
+- Database: `cakra`
+- Snapshot server: MySQL 8.4.3
+- Tables in dump: 37 (36 application tables plus CI4's `migrations` history table)
+- ALTER statements: 83
+- Data-bearing tables in dump: 27; these rows are intentionally not part of the baseline migration.
 
 ## Ownership
 
 - CI4 connection group: `default`
-- Database name: `cakra`
 - Migration source: `app/Database/Migrations`
 - Seed source: `app/Database/Seeds`
 
-## Domain areas to inventory
+## Domains
 
-- Authentication and sessions (CodeIgniter Shield tables and application users)
-- RBAC groups, permissions, and assignments
-- Organizations, organization units, memberships, and membership-unit links
-- Navigation menus and menu-group assignments
-- Dynamic route registry and route permission/verb mappings
-- User profiles and profile photos
-- Settings, email templates, and storage metadata
-- Developer recovery and audit records
+Authentication and sessions; Shield groups and permissions; organization, unit, membership and membership-unit data; menus; route registry and permission/verb mappings; user profile and profile photo; settings; storage metadata; email templates; developer recovery and audit records.
 
-## Required inventory fields
+## Baseline
 
-For every table, record: purpose, owner/domain, primary key, foreign keys,
-unique constraints, indexes, tenant ownership, soft-delete behavior, sensitive
-columns, migration owner, and whether rows are reference, configuration, or
-transactional data.
+`2026-12-04-000001_CakraBaselineSchema.php` contains the 36 application-table definitions and all 83 ALTER statements from the snapshot. The `migrations` table is left to CI4.
 
-## Known review point
-
-The current connection config sets the default group to `default` and maps it
-to `cakra`. Confirm every migration and seeder in this directory uses that
-connection intentionally. Do not copy live authentication/session rows into
-seed data.
+Do not seed live users, identities, token hashes, sessions, recovery secrets, or production business data from the dump.
