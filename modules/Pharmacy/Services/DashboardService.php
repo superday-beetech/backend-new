@@ -230,7 +230,7 @@ class DashboardService
              FROM cash_transactions
              WHERE organization_id = ? AND organization_unit_id = ?
                AND transaction_date BETWEEN ? AND ?',
-            [$tenant['organization_id'], $tenant['organization_unit_id'], 'in', 'out', $from, $to]
+            ['in', 'out', $tenant['organization_id'], $tenant['organization_unit_id'], $from, $to]
         )->getRowArray();
 
         $expenses = $this->db->query(
@@ -419,7 +419,7 @@ class DashboardService
                AND transaction_date BETWEEN ? AND ?
              GROUP BY DATE(transaction_date)
              ORDER BY DATE(transaction_date) ASC',
-            [$tenant['organization_id'], $tenant['organization_unit_id'], 'in', 'out', $from, $to]
+            ['in', 'out', $tenant['organization_id'], $tenant['organization_unit_id'], $from, $to]
         )->getResultArray();
     }
 
