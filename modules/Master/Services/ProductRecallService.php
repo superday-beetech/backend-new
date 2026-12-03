@@ -134,6 +134,11 @@ class ProductRecallService
             ->get()
             ->getResultArray();
 
+        $expectedBatchCount = (int) $this->db
+            ->table('product_recall_batches')
+            ->where('recall_id', $recallId)
+            ->countAllResults();
+
         $recall['batches'] = $this->db
             ->table('product_recall_batches prb')
             ->select([
@@ -157,6 +162,12 @@ class ProductRecallService
             ->orderBy('pb.id', 'ASC')
             ->get()
             ->getResultArray();
+
+        if (count($recall['batches']) !== $expectedBatchCount) {
+            throw new RuntimeException(
+                'Data batch recall tidak konsisten dengan kepemilikan organisasi.'
+            );
+        }
 
         return $recall;
     }
@@ -491,6 +502,17 @@ class ProductRecallService
                  FOR UPDATE",
                 [$organizationId, $recallId]
             )->getResultArray();
+
+            $expectedBatchCount = (int) $this->db
+                ->table('product_recall_batches')
+                ->where('recall_id', $recallId)
+                ->countAllResults();
+
+            if (count($recallBatches) !== $expectedBatchCount) {
+                throw new RuntimeException(
+                    'Data batch recall tidak konsisten dengan kepemilikan organisasi.'
+                );
+            }
 
             $batchIds = array_values(array_unique(array_map(
                 'intval',
