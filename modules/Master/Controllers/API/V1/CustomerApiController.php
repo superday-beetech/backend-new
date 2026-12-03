@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Master\Controllers\API\V1;
 
 use App\Core\ApiController;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Master\Models\CustomerModel;
 use Throwable;
 
@@ -19,12 +20,36 @@ class CustomerApiController extends ApiController
         $this->customerModel = new CustomerModel();
     }
 
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return ['organization_id' => $organizationId, 'organization_unit_id' => $unitId];
+    }
+
+    private function applyCustomerVisibility($builder, int $organizationId): void
+    {
+        $builder->groupStart()
+            ->where('customers.organization_id', null)
+            ->orWhere('customers.organization_id', $organizationId)
+            ->groupEnd();
+    }
+
     /**
      * GET /customer-api
      */
     public function index()
     {
         try {
+            $tenant = $this->currentTenant();
             $page = max(1, (int) ($this->request->getGet('page') ?? 1));
 
             $perPage = (int) ($this->request->getGet('per_page') ?? 10);
@@ -52,8 +77,14 @@ class CustomerApiController extends ApiController
             $applyFilters = static function ($builder) use (
                 $search,
                 $customerType,
-                $isActive
+                $isActive,
+                $organizationId = $tenant['organization_id']
             ): void {
+                $builder->groupStart()
+                    ->where('customers.organization_id', null)
+                    ->orWhere('customers.organization_id', $organizationId)
+                    ->groupEnd();
+
                 if ($search !== '') {
                     $builder->groupStart()
                         ->like('customers.code', $search)
@@ -139,7 +170,13 @@ class CustomerApiController extends ApiController
                 );
             }
 
-            $customer = $this->customerModel->find($customerId);
+            $tenant = $this->currentTenant();
+            $customer = $this->customerModel
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $tenant['organization_id'])
+                ->groupEnd()
+                ->find($customerId);
 
             if (!$customer) {
                 return $this->apiFail(
@@ -226,7 +263,14 @@ class CustomerApiController extends ApiController
                 );
             }
 
-            if ($this->customerModel->where('code', $code)->first()) {
+            $tenant = $this->currentTenant();
+            if ($this->customerModel
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $tenant['organization_id'])
+                ->groupEnd()
+                ->where('code', $code)
+                ->first()) {
                 return $this->apiFail(
                     'Kode customer sudah digunakan.',
                     409
@@ -243,6 +287,7 @@ class CustomerApiController extends ApiController
             }
 
             $insertData = [
+                'organization_id' => $tenant['organization_id'],
                 'code'          => $code,
                 'name'          => $name,
                 'customer_type' => $customerType !== '' ? $customerType : null,
@@ -264,7 +309,9 @@ class CustomerApiController extends ApiController
             $id = (int) $this->customerModel->getInsertID();
 
             return $this->apiOk(
-                $this->customerModel->find($id),
+                $this->customerModel
+                    ->where('organization_id', $tenant['organization_id'])
+                    ->find($id),
                 'Customer berhasil ditambahkan.',
                 201
             );
@@ -301,7 +348,10 @@ class CustomerApiController extends ApiController
                 );
             }
 
-            $customer = $this->customerModel->find($customerId);
+            $tenant = $this->currentTenant();
+            $customer = $this->customerModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->find($customerId);
 
             if (!$customer) {
                 return $this->apiFail(
@@ -352,6 +402,10 @@ class CustomerApiController extends ApiController
                 }
 
                 $duplicate = $this->customerModel
+                    ->groupStart()
+                        ->where('organization_id', null)
+                        ->orWhere('organization_id', $tenant['organization_id'])
+                    ->groupEnd()
                     ->where('code', $code)
                     ->where('id !=', $customerId)
                     ->first();
@@ -449,7 +503,9 @@ class CustomerApiController extends ApiController
             }
 
             return $this->apiOk(
-                $this->customerModel->find($id),
+                $this->customerModel
+                    ->where('organization_id', $tenant['organization_id'])
+                    ->find($id),
                 'Customer berhasil diperbarui.'
             );
         } catch (Throwable $e) {
@@ -480,7 +536,10 @@ class CustomerApiController extends ApiController
                 );
             }
 
-            $customer = $this->customerModel->find($id);
+            $tenant = $this->currentTenant();
+            $customer = $this->customerModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->find($id);
 
             if (!$customer) {
                 return $this->apiFail(
