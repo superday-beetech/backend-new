@@ -7,6 +7,8 @@ namespace Modules\Master\Controllers\API\V1;
 use App\Core\ApiController;
 use Config\Database;
 use DateTimeImmutable;
+use Modules\Core\Services\OrganizationContextService;
+use Modules\Sales\Config\SalesPolicy;
 use Throwable;
 
 class ProductApiPosController extends ApiController
@@ -18,6 +20,24 @@ class ProductApiPosController extends ApiController
         parent::initController($request, $response, $logger);
 
         $this->db = Database::connect('apps');
+    }
+
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     public function index()
@@ -34,6 +54,18 @@ class ProductApiPosController extends ApiController
             $search = trim(
                 (string) ($this->request->getGet('search') ?? '')
             );
+
+            $tenant = $this->currentTenant();
+            $policy = config(SalesPolicy::class);
+            $organizationId = (int) $tenant['organization_id'];
+            $unitId = (int) $tenant['organization_unit_id'];
+
+            $stockTenantFilter = $policy->allowUnassignedStock
+                ? 'AND organization_id = ' . $organizationId
+                    . ' AND (organization_unit_id = ' . $unitId
+                    . ' OR organization_unit_id IS NULL)'
+                : 'AND organization_id = ' . $organizationId
+                    . ' AND organization_unit_id = ' . $unitId;
 
             $saleDate = date('Y-m-d');
 
@@ -75,6 +107,7 @@ class ProductApiPosController extends ApiController
                         SUM(quantity_remaining) AS stock_available
                     FROM product_batches
                     WHERE status = ' . $this->db->escape('available') . '
+                      ' . $stockTenantFilter . '
                       AND quantity_remaining > 0
                       AND (
                           expired_at IS NULL
