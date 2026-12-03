@@ -500,6 +500,7 @@ class ProcurementService
      */
     public function deletePurchaseOrder(int $orderId): bool
     {
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
