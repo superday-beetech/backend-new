@@ -33,11 +33,11 @@ class PrintTemplatesController extends ApiController
     public function show($id = null)
     {
         if ($id === null || ! ctype_digit((string) $id)) {
-            return $this->failValidationErrors('ID tidak valid.');
+            return $this->apiFail('ID tidak valid.', 422);
         }
         $row = $this->model->find($id);
         if ($row === null) {
-            return $this->failNotFound('Template tidak ditemukan.');
+            return $this->apiFail('Template tidak ditemukan.', 404);
         }
         return $this->respond(['data' => $this->hydrateRow($row)]);
     }
@@ -46,7 +46,7 @@ class PrintTemplatesController extends ApiController
     {
         $payload = $this->request->getJSON(true);
         if (! is_array($payload)) {
-            return $this->failValidationErrors('Body harus JSON.');
+            return $this->apiFail('Body harus JSON.', 422);
         }
 
         $allowed = ['name', 'type', 'paper_type', 'paper_config', 'design_json'];
@@ -57,12 +57,12 @@ class PrintTemplatesController extends ApiController
 
         $error = $this->validatePayload($payload);
         if ($error !== null) {
-            return $this->failValidationErrors($error);
+            return $this->apiFail($error, 422);
         }
 
         $userId = $this->currentUserId();
         if ($userId === null) {
-            return $this->failUnauthorized('User tidak terautentikasi.');
+            return $this->apiFail('User tidak terautentikasi.', 401);
         }
 
         $payload = $this->encodeJsonFields($payload);
@@ -70,12 +70,12 @@ class PrintTemplatesController extends ApiController
 
         $id = $this->model->insert($payload);
         if ($id === false) {
-            return $this->failValidationErrors($this->model->errors() ?: 'Gagal menyimpan.');
+            return $this->apiFail('Gagal menyimpan template.', 422, ['errors' => $this->model->errors()]);
         }
 
         $row = $this->model->find($id);
         if ($row === null) {
-            return $this->fail('Gagal memuat data setelah disimpan.', 500);
+            return $this->apiFail('Gagal memuat data setelah disimpan.', 500);
         }
         return $this->respondCreated(['data' => $this->hydrateRow($row)]);
     }
@@ -83,15 +83,15 @@ class PrintTemplatesController extends ApiController
     public function update($id = null)
     {
         if ($id === null || ! ctype_digit((string) $id)) {
-            return $this->failValidationErrors('ID tidak valid.');
+            return $this->apiFail('ID tidak valid.', 422);
         }
         if ($this->model->find($id) === null) {
-            return $this->failNotFound('Template tidak ditemukan.');
+            return $this->apiFail('Template tidak ditemukan.', 404);
         }
 
         $payload = $this->request->getJSON(true);
         if (! is_array($payload)) {
-            return $this->failValidationErrors('Body harus JSON.');
+            return $this->apiFail('Body harus JSON.', 422);
         }
 
         $allowed = ['name', 'type', 'paper_type', 'paper_config', 'design_json'];
@@ -102,17 +102,17 @@ class PrintTemplatesController extends ApiController
 
         $error = $this->validatePayload($payload, true);
         if ($error !== null) {
-            return $this->failValidationErrors($error);
+            return $this->apiFail($error, 422);
         }
 
         $payload = $this->encodeJsonFields($payload);
 
         if (! $this->model->update($id, $payload)) {
-            return $this->failValidationErrors($this->model->errors() ?: 'Gagal memperbarui.');
+            return $this->apiFail('Gagal memperbarui template.', 422, ['errors' => $this->model->errors()]);
         }
         $row = $this->model->find($id);
         if ($row === null) {
-            return $this->fail('Gagal memuat data setelah diperbarui.', 500);
+            return $this->apiFail('Gagal memuat data setelah diperbarui.', 500);
         }
         return $this->respond(['data' => $this->hydrateRow($row)]);
     }
@@ -120,14 +120,14 @@ class PrintTemplatesController extends ApiController
     public function delete($id = null)
     {
         if ($id === null || ! ctype_digit((string) $id)) {
-            return $this->failValidationErrors('ID tidak valid.');
+            return $this->apiFail('ID tidak valid.', 422);
         }
         $row = $this->model->find($id);
         if ($row === null) {
-            return $this->failNotFound('Template tidak ditemukan.');
+            return $this->apiFail('Template tidak ditemukan.', 404);
         }
         if (! $this->model->delete($id)) {
-            return $this->fail('Gagal menghapus template.', 500);
+            return $this->apiFail('Gagal menghapus template.', 500);
         }
         return $this->respondDeleted(['data' => ['id' => (int) $id]]);
     }
@@ -136,11 +136,11 @@ class PrintTemplatesController extends ApiController
     public function render($id = null)
     {
         if ($id === null || ! ctype_digit((string) $id)) {
-            return $this->failValidationErrors('ID tidak valid.');
+            return $this->apiFail('ID tidak valid.', 422);
         }
         $template = $this->model->find($id);
         if ($template === null) {
-            return $this->failNotFound('Template tidak ditemukan.');
+            return $this->apiFail('Template tidak ditemukan.', 404);
         }
 
         $data = $this->request->getJSON(true)['data']
@@ -166,11 +166,11 @@ class PrintTemplatesController extends ApiController
     public function renderPdf($id = null)
     {
         if ($id === null || ! ctype_digit((string) $id)) {
-            return $this->failValidationErrors('ID tidak valid.');
+            return $this->apiFail('ID tidak valid.', 422);
         }
         $template = $this->model->find($id);
         if ($template === null) {
-            return $this->failNotFound('Template tidak ditemukan.');
+            return $this->apiFail('Template tidak ditemukan.', 404);
         }
 
         $data = $this->request->getJSON(true)['data']
