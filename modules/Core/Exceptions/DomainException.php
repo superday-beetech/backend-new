@@ -19,13 +19,13 @@ class DomainException extends RuntimeException
         ApiErrorCode|string|null $errorCode = null,
         ?Throwable $previous = null
     ) {
-        parent::__construct($message, 0, $previous);
-
         if ($statusCode < 400 || $statusCode > 599) {
             throw new \InvalidArgumentException(
                 'DomainException harus menggunakan HTTP status 400–599.'
             );
         }
+
+        parent::__construct($message, 0, $previous);
 
         $this->errorCode = $errorCode
             ?? self::inferErrorCode($statusCode);
