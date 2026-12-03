@@ -62,6 +62,7 @@ class CustomerApiController extends ApiController
             );
 
             $isActive = $this->request->getGet('is_active');
+            $organizationId = (int) $tenant['organization_id'];
 
             if (
                 $isActive !== null &&
@@ -78,7 +79,7 @@ class CustomerApiController extends ApiController
                 $search,
                 $customerType,
                 $isActive,
-                $organizationId = $tenant['organization_id']
+                $organizationId
             ): void {
                 $builder->groupStart()
                     ->where('customers.organization_id', null)
