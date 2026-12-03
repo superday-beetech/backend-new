@@ -11,22 +11,22 @@ class PurchaseOrderModel extends MasterModel
     protected $table = 'purchase_orders';
 
     protected $allowedFields = [
-    'order_number',
+        'order_number',
         'organization_id',
         'organization_unit_id',
-    'supplier_id',
-    'purchase_mode',
-    'order_date',
-    'expected_date',
-    'status',
-    'subtotal',
-    'discount_amount',
-    'tax_amount',
-    'total_amount',
-    'notes',
-    'created_by',
-    'updated_by',
-];
+        'supplier_id',
+        'purchase_mode',
+        'order_date',
+        'expected_date',
+        'status',
+        'subtotal',
+        'discount_amount',
+        'tax_amount',
+        'total_amount',
+        'notes',
+        'created_by',
+        'updated_by',
+    ];
 
     protected $useTimestamps = true;
 }
