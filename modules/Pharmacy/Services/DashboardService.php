@@ -279,7 +279,7 @@ class DashboardService
              ) paid ON paid.purchase_order_id = po.id
              WHERE po.organization_id = ? AND po.organization_unit_id = ?
                AND po.status != ?',
-            [$tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
+            [$tenant['organization_id'], $tenant['organization_unit_id'], $tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
         )->getRowArray();
 
         $customer = $this->db->query(
@@ -296,7 +296,7 @@ class DashboardService
              ) paid ON paid.distribution_order_id = do.id
              WHERE do.organization_id = ? AND do.organization_unit_id = ?
                AND do.status != ?',
-            [$tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
+            [$tenant['organization_id'], $tenant['organization_unit_id'], $tenant['organization_id'], $tenant['organization_unit_id'], 'cancelled']
         )->getRowArray();
 
         $supplierTotal = (float) ($supplier['total_amount'] ?? 0);
