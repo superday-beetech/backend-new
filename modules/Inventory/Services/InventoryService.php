@@ -1074,11 +1074,20 @@ class InventoryService
                 ON gri.purchase_order_item_id = poi.id
              LEFT JOIN goods_receipts gr
                 ON gr.id = gri.goods_receipt_id
+               AND gr.organization_id = ?
+               AND gr.organization_unit_id = ?
              WHERE poi.purchase_order_id = ?
                AND poi.organization_id = ?
                AND poi.organization_unit_id = ?
              GROUP BY poi.id, poi.quantity_base',
-                [$receiptId, $purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
+                [
+                    $tenant['organization_id'],
+                    $tenant['organization_unit_id'],
+                    $receiptId,
+                    $purchaseOrderId,
+                    $tenant['organization_id'],
+                    $tenant['organization_unit_id'],
+                ]
             )->getResultArray();
 
             if (empty($poItems)) {
