@@ -270,13 +270,14 @@ final class EnforceTenantDataBoundaries extends Migration
             );
         }
 
-        if (! $this->fieldExists('core_organization_memberships', 'default_user_id')) {
-            $this->db->query(
-                'ALTER TABLE core_organization_memberships
-                 ADD COLUMN default_user_id INT UNSIGNED
-                 GENERATED ALWAYS AS (IF(is_default = 1, user_id, NULL)) VIRTUAL'
-            );
-        }
+        $this->ensureGeneratedColumn(
+            'core_organization_memberships',
+            'default_user_id',
+            'ALTER TABLE core_organization_memberships
+             ADD COLUMN default_user_id INT UNSIGNED
+             GENERATED ALWAYS AS (IF(is_default = 1, user_id, NULL)) VIRTUAL',
+            'ifis_default=1,user_id,null'
+        );
 
         $index = $this->db->query(
             'SELECT COUNT(*) AS total FROM information_schema.STATISTICS
@@ -311,18 +312,16 @@ final class EnforceTenantDataBoundaries extends Migration
             );
         }
 
-        if (! $this->fieldExists(
+        $this->ensureGeneratedColumn(
             'core_organization_membership_units',
-            'default_membership_id'
-        )) {
-            $this->db->query(
-                'ALTER TABLE core_organization_membership_units
-                 ADD COLUMN default_membership_id BIGINT UNSIGNED
-                 GENERATED ALWAYS AS (
-                    IF(is_default = 1, membership_id, NULL)
-                 ) VIRTUAL'
-            );
-        }
+            'default_membership_id',
+            'ALTER TABLE core_organization_membership_units
+             ADD COLUMN default_membership_id BIGINT UNSIGNED
+             GENERATED ALWAYS AS (
+                IF(is_default = 1, membership_id, NULL)
+             ) VIRTUAL',
+            'ifis_default=1,membership_id,null'
+        );
 
         $index = $this->db->query(
             'SELECT COUNT(*) AS total
@@ -340,6 +339,39 @@ final class EnforceTenantDataBoundaries extends Migration
             $this->db->query(
                 'ALTER TABLE core_organization_membership_units
                  ADD UNIQUE KEY uq_membership_single_default (default_membership_id)'
+            );
+        }
+    }
+
+    private function ensureGeneratedColumn(
+        string $table,
+        string $column,
+        string $createSql,
+        string $expectedExpression
+    ): void {
+        if (! $this->fieldExists($table, $column)) {
+            $this->db->query($createSql);
+        }
+
+        $row = $this->db->query(
+            'SELECT GENERATION_EXPRESSION
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = ?
+               AND COLUMN_NAME = ?',
+            [$table, $column]
+        )->getRowArray();
+
+        $expression = strtolower((string) ($row['GENERATION_EXPRESSION'] ?? ''));
+        $normalized = preg_replace('/[\\s\\x60()]/', '', $expression);
+
+        if (
+            !is_string($normalized)
+            || !str_contains($normalized, $expectedExpression)
+        ) {
+            throw new RuntimeException(
+                'Membership migration aborted: ' . $table . '.' . $column
+                . ' must be the expected generated column before uniqueness can be enforced.'
             );
         }
     }
