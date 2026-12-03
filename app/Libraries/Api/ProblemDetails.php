@@ -104,6 +104,7 @@ final class ProblemDetails
         }
 
         return $response
+            ->setHeader('Cache-Control', 'no-store')
             ->setStatusCode($status)
             ->setHeader('X-Request-ID', $requestId)
             ->setContentType('application/problem+json', 'UTF-8')
