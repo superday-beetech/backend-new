@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Libraries\DynamicRouter;
 
+use App\Libraries\Api\ProblemDetails;
+
 use Closure;
 use CodeIgniter\HTTP\ResponseInterface;
 use Config\AuthPolicy;
