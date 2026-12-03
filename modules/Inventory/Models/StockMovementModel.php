@@ -12,6 +12,8 @@ class StockMovementModel extends MasterModel
 
     protected $allowedFields = [
         'product_id',
+        'organization_id',
+        'organization_unit_id',
         'batch_id',
         'movement_date',
         'movement_type',
