@@ -355,10 +355,11 @@ class ProductRecallService
                      INNER JOIN product_recalls pr
                         ON pr.id = prb.recall_id
                      WHERE prb.batch_id IN ($placeholders)
+                       AND pr.organization_id = ?
                        AND pr.status <> 'closed'
                      LIMIT 1
                      FOR UPDATE",
-                    $affectedBatchIds
+                    array_merge($affectedBatchIds, [$organizationId])
                 )->getRowArray();
 
                 if ($activeRecall) {
@@ -506,7 +507,7 @@ class ProductRecallService
                     array_fill(0, count($batchIds), '?')
                 );
 
-                $binds = array_merge([$recallId], $batchIds);
+                $binds = array_merge([$recallId, $organizationId], $batchIds);
 
                 $otherRecall = $this->db->query(
                     "SELECT
@@ -516,6 +517,7 @@ class ProductRecallService
                      INNER JOIN product_recalls pr
                         ON pr.id = prb.recall_id
                      WHERE pr.id <> ?
+                       AND pr.organization_id = ?
                        AND pr.status <> 'closed'
                        AND prb.batch_id IN ($placeholders)
                      LIMIT 1
