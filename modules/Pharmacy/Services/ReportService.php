@@ -7,17 +7,40 @@ namespace Modules\Pharmacy\Services;
 use Config\Database;
 use InvalidArgumentException;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 
 class ReportService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     /**
@@ -35,6 +58,7 @@ class ReportService
 
     public function getStockSummary(array $filters = []): array
     {
+        $tenant = $this->currentTenant();
         $this->validateDateFilters($filters);
 
         $dateFrom = $filters['date_from'] ?? '1970-01-01';
@@ -69,6 +93,8 @@ class ReportService
             SELECT SUM(sm.quantity_in - sm.quantity_out)
             FROM stock_movements sm
             WHERE sm.product_id = p.id
+              AND sm.organization_id = {$tenant['organization_id']}
+              AND sm.organization_unit_id = {$tenant['organization_unit_id']}
               AND sm.movement_date < {$from}
         ), 0) AS opening_stock,
 
@@ -76,6 +102,8 @@ class ReportService
             SELECT SUM(sm.quantity_in)
             FROM stock_movements sm
             WHERE sm.product_id = p.id
+              AND sm.organization_id = {$tenant['organization_id']}
+              AND sm.organization_unit_id = {$tenant['organization_unit_id']}
               AND sm.movement_date BETWEEN {$from} AND {$to}
         ), 0) AS total_in,
 
@@ -98,6 +126,8 @@ class ReportService
                 SELECT SUM(sm.quantity_in - sm.quantity_out)
                 FROM stock_movements sm
                 WHERE sm.product_id = p.id
+                  AND sm.organization_id = {$tenant['organization_id']}
+                  AND sm.organization_unit_id = {$tenant['organization_unit_id']}
                   AND sm.movement_date <= {$to}
             ), 0) * p.purchase_price
         ) AS stock_value,
@@ -106,6 +136,8 @@ class ReportService
             SELECT COUNT(*)
             FROM product_batches pb
             WHERE pb.product_id = p.id
+              AND pb.organization_id = {$tenant['organization_id']}
+              AND pb.organization_unit_id = {$tenant['organization_unit_id']}
               AND pb.quantity_remaining > 0
               AND pb.expired_at < " . $this->db->escape($dateTo) . "
         ) AS expired_batch_count,
@@ -114,6 +146,8 @@ class ReportService
             SELECT COUNT(*)
             FROM product_batches pb
             WHERE pb.product_id = p.id
+              AND pb.organization_id = {$tenant['organization_id']}
+              AND pb.organization_unit_id = {$tenant['organization_unit_id']}
               AND pb.quantity_remaining > 0
               AND pb.expired_at >= " . $this->db->escape($dateTo) . "
               AND pb.expired_at <= DATE_ADD(
@@ -126,6 +160,8 @@ class ReportService
             SELECT COUNT(*)
             FROM product_batches pb
             WHERE pb.product_id = p.id
+              AND pb.organization_id = {$tenant['organization_id']}
+              AND pb.organization_unit_id = {$tenant['organization_unit_id']}
         ) AS batch_count
     ", false);
 
@@ -209,6 +245,7 @@ class ReportService
 
     public function getStockSummaryOld(array $filters = []): array
     {
+        $tenant = $this->currentTenant();
         $builder = $this->db->table('products p');
 
         $builder->select("
@@ -252,8 +289,11 @@ class ReportService
         $builder->join('units u', 'u.id = p.unit_id', 'left');
         $builder->join(
             'product_batches pb',
-            'pb.product_id = p.id',
-            'left'
+            'pb.product_id = p.id'
+                . ' AND pb.organization_id = ' . $tenant['organization_id']
+                . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+            'left',
+            false
         );
 
         if (!empty($filters['product_id'])) {
@@ -316,6 +356,7 @@ class ReportService
      */
     public function getStockCard(array $filters = []): array
     {
+        $tenant = $this->currentTenant();
         $productId = (int) ($filters['product_id'] ?? 0);
 
         if ($productId <= 0) {
@@ -353,7 +394,9 @@ class ReportService
                 COALESCE(SUM(quantity_in), 0)
                 - COALESCE(SUM(quantity_out), 0) AS opening_stock
             ", false)
-            ->where('product_id', $productId);
+            ->where('product_id', $productId)
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id']);
 
         if ($batchId > 0) {
             $openingBuilder->where('batch_id', $batchId);
@@ -390,11 +433,16 @@ class ReportService
 
         $builder->join(
             'product_batches pb',
-            'pb.id = sm.batch_id',
-            'left'
+            'pb.id = sm.batch_id'
+                . ' AND pb.organization_id = ' . $tenant['organization_id']
+                . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+            'left',
+            false
         );
 
-        $builder->where('sm.product_id', $productId);
+        $builder->where('sm.product_id', $productId)
+            ->where('sm.organization_id', $tenant['organization_id'])
+            ->where('sm.organization_unit_id', $tenant['organization_unit_id']);
 
         if ($batchId > 0) {
             $builder->where('sm.batch_id', $batchId);
@@ -482,9 +530,12 @@ class ReportService
      */
     public function getBatchExpiry(array $filters = []): array
     {
+        $tenant = $this->currentTenant();
         $this->validateDateFilters($filters);
 
-        $builder = $this->db->table('product_batches pb');
+        $builder = $this->db->table('product_batches pb')
+            ->where('pb.organization_id', $tenant['organization_id'])
+            ->where('pb.organization_unit_id', $tenant['organization_unit_id']);
 
         $builder->select("
             pb.id AS batch_id,
