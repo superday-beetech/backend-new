@@ -7,6 +7,7 @@ namespace Modules\Procurement\Controllers\API\V1;
 use App\Core\ApiController;
 use Config\Database;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Procurement\Models\PurchaseOrderItemModel;
 use Modules\Procurement\Models\PurchaseOrderModel;
 use Modules\Inventory\Services\InventoryService;
@@ -40,6 +41,24 @@ class PurchaseApiController extends ApiController
 
     }
 
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     /*
     |--------------------------------------------------------------------------
     | PURCHASE ORDER
@@ -64,7 +83,10 @@ class PurchaseApiController extends ApiController
             $perPage = (int) ($this->request->getGet('per_page') ?: 10);
             $perPage = min(100, max(1, $perPage));
 
-            $builder = $this->db->table('purchase_orders po');
+            $tenant = $this->currentTenant();
+            $builder = $this->db->table('purchase_orders po')
+                ->where('po.organization_id', $tenant['organization_id'])
+                ->where('po.organization_unit_id', $tenant['organization_unit_id']);
 
             $builder->select([
                 'po.*',
@@ -153,6 +175,7 @@ class PurchaseApiController extends ApiController
         }
 
         try {
+            $tenant = $this->currentTenant();
             $order = $this->db->table('purchase_orders po')
                 ->select([
                     'po.*',
@@ -163,6 +186,8 @@ class PurchaseApiController extends ApiController
                 ])
                 ->join('suppliers s', 's.id = po.supplier_id', 'left')
                 ->where('po.id', $id)
+                ->where('po.organization_id', $tenant['organization_id'])
+                ->where('po.organization_unit_id', $tenant['organization_unit_id'])
                 ->get()
                 ->getRowArray();
 
@@ -246,7 +271,11 @@ class PurchaseApiController extends ApiController
                 (int) auth()->id()
             );
 
-            $order = $this->purchaseOrderModel->find($orderId);
+            $tenant = $this->currentTenant();
+            $order = $this->purchaseOrderModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($orderId);
 
             return $this->successResponse(
                 $order,
@@ -294,7 +323,11 @@ class PurchaseApiController extends ApiController
                 (int) auth()->id()
             );
 
-            $order = $this->purchaseOrderModel->find($id);
+            $tenant = $this->currentTenant();
+            $order = $this->purchaseOrderModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($id);
 
             return $this->successResponse(
                 $order,
