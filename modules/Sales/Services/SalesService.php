@@ -1285,6 +1285,8 @@ class SalesService
 
         $updated = $this->db->table('sales')
             ->where('id', $saleId)
+            ->where('organization_id', (int) $sale['organization_id'])
+            ->where('organization_unit_id', (int) $sale['organization_unit_id'])
             ->where('status', 'draft')
             ->update([
                 'status'           => 'posted',
@@ -1387,8 +1389,10 @@ class SalesService
              FROM stock_movements
              WHERE reference_type = 'sale'
                AND reference_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND movement_type = 'out'",
-            [$saleId]
+            [$saleId, (int) $sale['organization_id'], (int) $sale['organization_unit_id']]
         )->getRowArray();
 
         $problems = [];
@@ -1566,6 +1570,8 @@ class SalesService
 
             $updated = $this->db->table('sales')
                 ->where('id', $saleId)
+                ->where('organization_id', $branch['organization_id'])
+                ->where('organization_unit_id', $branch['unit_id'])
                 ->where('status', $sale['status'])
                 ->update([
                     'status'     => $resolveTarget($sale['status']),
@@ -1679,10 +1685,17 @@ class SalesService
             return null;
         }
 
+        $branch = $this->resolveBranchContext($userId);
+        $allowedUnits = $this->policy->readScope === 'memberships'
+            ? $branch['visible_unit_ids']
+            : [$branch['unit_id']];
+
         $sale = $this->db->table('sales s')
             ->select('s.*, c.name AS customer_name')
             ->join('customers c', 'c.id = s.customer_id', 'left')
             ->where('s.id', $saleId)
+            ->where('s.organization_id', $branch['organization_id'])
+            ->whereIn('s.organization_unit_id', $allowedUnits)
             ->get()
             ->getRowArray();
 
@@ -1707,7 +1720,14 @@ class SalesService
                 u.abbreviation AS unit_abbreviation
             ')
             ->join('products p', 'p.id = si.product_id')
-            ->join('product_batches pb', 'pb.id = si.batch_id', 'left')
+            ->join(
+                'product_batches pb',
+                'pb.id = si.batch_id'
+                    . ' AND pb.organization_id = ' . (int) $sale['organization_id']
+                    . ' AND pb.organization_unit_id = ' . (int) $sale['organization_unit_id'],
+                'left',
+                false
+            )
             ->join('units u', 'u.id = si.unit_id')
             ->where('si.sale_id', $saleId)
             ->orderBy('si.id', 'ASC')
@@ -2268,6 +2288,7 @@ class SalesService
             COALESCE(expired_at, '9999-12-31') AS fefo_key
                 FROM product_batches
                 WHERE product_id = ?
+                AND organization_id = ?
                 AND {$unitClause}
                 AND status = 'available'
                 AND quantity_remaining > 0
@@ -2282,7 +2303,7 @@ class SalesService
                 ORDER BY fefo_key ASC, id ASC
                 LIMIT " . self::BATCH_LOCK_CHUNK . "
                 FOR UPDATE",
-                [$productId, $saleUnitId, $today, $cursorKey, $cursorKey, $cursorId]
+                [$productId, $saleOrgId, $saleUnitId, $today, $cursorKey, $cursorKey, $cursorId]
             )->getResultArray();
 
             if ($batches === []) {
@@ -2394,9 +2415,19 @@ class SalesService
                 );
 
                 // Conditional update mencegah stok menjadi negatif.
-                $updated = $this->db->table('product_batches')
+                $batchUpdate = $this->db->table('product_batches')
                     ->where('id', (int) $batch['id'])
-                    ->where('status', 'available')
+                    ->where('organization_id', $saleOrgId)
+                    ->where('status', 'available');
+
+                $batchUpdate->groupStart()
+                    ->where('organization_unit_id', $saleUnitId);
+                if ($this->policy->allowUnassignedStock) {
+                    $batchUpdate->orWhere('organization_unit_id', null);
+                }
+                $batchUpdate->groupEnd();
+
+                $updated = $batchUpdate
                     ->where('quantity_remaining >=', $allocatedBase)
                     ->update([
                         'quantity_remaining' => round(
