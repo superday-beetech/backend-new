@@ -52,6 +52,7 @@ final class EnforceTenantDataBoundaries extends Migration
     public function up(): void
     {
         $this->assertCoreTenantExists();
+        $this->preflightMembershipDefaults();
         $apps = Database::connect('apps');
 
         // Preflight every target table and all pre-existing ownership values
@@ -115,6 +116,76 @@ final class EnforceTenantDataBoundaries extends Migration
         );
         $this->enforceSingleDefaultMembership();
         $this->enforceSingleDefaultUnitPerMembership();
+    }
+
+    private function preflightMembershipDefaults(): void
+    {
+        $duplicateMembership = $this->db->query(
+            'SELECT user_id FROM core_organization_memberships
+             WHERE is_default = 1
+             GROUP BY user_id HAVING COUNT(*) > 1 LIMIT 1'
+        )->getRowArray();
+
+        if ($duplicateMembership !== null) {
+            throw new RuntimeException(
+                'Membership migration preflight failed: a user has more than one default organization.'
+            );
+        }
+
+        $duplicateUnit = $this->db->query(
+            'SELECT membership_id FROM core_organization_membership_units
+             WHERE is_default = 1
+             GROUP BY membership_id HAVING COUNT(*) > 1 LIMIT 1'
+        )->getRowArray();
+
+        if ($duplicateUnit !== null) {
+            throw new RuntimeException(
+                'Membership migration preflight failed: a membership has more than one default unit.'
+            );
+        }
+
+        $this->assertGeneratedColumnIfPresent(
+            'core_organization_memberships',
+            'default_user_id',
+            'ifis_default=1,user_id,null'
+        );
+        $this->assertGeneratedColumnIfPresent(
+            'core_organization_membership_units',
+            'default_membership_id',
+            'ifis_default=1,membership_id,null'
+        );
+    }
+
+    private function assertGeneratedColumnIfPresent(
+        string $table,
+        string $column,
+        string $expectedExpression
+    ): void {
+        if (! $this->fieldExists($table, $column)) {
+            return;
+        }
+
+        $row = $this->db->query(
+            'SELECT GENERATION_EXPRESSION
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = ?
+               AND COLUMN_NAME = ?',
+            [$table, $column]
+        )->getRowArray();
+
+        $expression = strtolower((string) ($row['GENERATION_EXPRESSION'] ?? ''));
+        $normalized = preg_replace('/[\\s\\x60()]/', '', $expression);
+
+        if (
+            !is_string($normalized)
+            || !str_contains($normalized, $expectedExpression)
+        ) {
+            throw new RuntimeException(
+                'Membership migration preflight failed: ' . $table . '.' . $column
+                . ' is not the expected generated column.'
+            );
+        }
     }
 
     private function assertCoreTenantExists(): void
