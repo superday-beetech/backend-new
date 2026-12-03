@@ -6,6 +6,7 @@ namespace Modules\Procurement\Services;
 
 use Config\Database;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Master\Models\ProductModel;
 use Modules\Master\Models\SupplierModel;
 use Modules\Master\Services\ProductUnitService;
@@ -25,6 +26,7 @@ class ProcurementService
     protected PurchaseOrderItemModel $purchaseOrderItemModel;
 
     protected DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
@@ -39,6 +41,32 @@ class ProcurementService
         $this->purchaseOrderItemModel = new PurchaseOrderItemModel();
     }
 
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     /**
      * Create Purchase Order.
      */
@@ -47,6 +75,7 @@ class ProcurementService
         int $userId
     ): int {
         $this->validatePurchaseOrder($data);
+        $tenant = $this->currentTenant();
 
         $this->db->transBegin();
 
@@ -135,6 +164,8 @@ class ProcurementService
 
             $orderId = $this->purchaseOrderModel->insert([
                 'order_number'   => $data['order_number'],
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'supplier_id'    => $data['supplier_id'],
                 'order_date'     => $data['order_date'],
                 'expected_date'  => $data['expected_date'] ?? null,
@@ -165,8 +196,6 @@ class ProcurementService
             }
 
             $this->commitTransaction();
-
-            $this->db->transCommit();
 
             return (int) $orderId;
         } catch (Throwable $e) {
@@ -304,14 +333,17 @@ class ProcurementService
         int $userId
     ): bool {
         $this->validatePurchaseOrder($data);
+        $tenant = $this->currentTenant();
 
         $this->db->transBegin();
 
         try {
             // Lock header agar tidak berubah bersamaan dengan proses lain.
             $order = $this->db->query(
-                'SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE',
-                [$orderId]
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$order) {
@@ -328,6 +360,8 @@ class ProcurementService
 
             // PO yang sudah memiliki penerimaan barang tidak boleh diedit.
             $receiptExists = $this->db->table('goods_receipts')
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->where('purchase_order_id', $orderId)
                 ->countAllResults();
 
@@ -470,8 +504,10 @@ class ProcurementService
 
         try {
             $order = $this->db->query(
-                'SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE',
-                [$orderId]
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$order) {
@@ -487,6 +523,8 @@ class ProcurementService
             }
 
             $receiptExists = $this->db->table('goods_receipts')
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->where('purchase_order_id', $orderId)
                 ->countAllResults();
 
@@ -502,6 +540,8 @@ class ProcurementService
 
             $this->db->table('purchase_orders')
                 ->where('id', $orderId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->delete();
 
             if ($this->db->transStatus() === false) {
