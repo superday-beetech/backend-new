@@ -6,6 +6,7 @@ namespace Modules\Finance\Services;
 
 use Config\Database;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 use Throwable;
 
@@ -13,12 +14,39 @@ class FinanceService
 {
     protected $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     /**
@@ -31,6 +59,7 @@ class FinanceService
         int $userId
     ): int {
         $this->validatePaymentData($data);
+        $tenant = $this->currentTenant();
 
         $this->db->transBegin();
 
@@ -51,8 +80,10 @@ class FinanceService
 
             if ($purchaseOrderId !== null) {
                 $order = $this->db->query(
-                    'SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE',
-                    [$purchaseOrderId]
+                    'SELECT * FROM purchase_orders
+                     WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                     FOR UPDATE',
+                    [$purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
                 )->getRowArray();
 
                 if (!$order) {
@@ -76,6 +107,8 @@ class FinanceService
 
             $this->db->table('supplier_payments')->insert([
                 'payment_number' => $data['payment_number'],
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'supplier_id' => $supplierId,
                 'purchase_order_id' => $purchaseOrderId,
                 'payment_date' => $data['payment_date'],
@@ -119,6 +152,7 @@ class FinanceService
     public function createCustomerPayment(array $data, int $userId): int
     {
         $this->validatePaymentData($data);
+        $tenant = $this->currentTenant();
 
         $customerId = (int) ($data['customer_id'] ?? 0);
         $orderId    = !empty($data['distribution_order_id']) ? (int) $data['distribution_order_id'] : null;
@@ -144,8 +178,10 @@ class FinanceService
 
             if ($orderId !== null) {
                 $order = $this->db->query(
-                    'SELECT * FROM distribution_orders WHERE id = ? FOR UPDATE',
-                    [$orderId]
+                    'SELECT * FROM distribution_orders
+                     WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                     FOR UPDATE',
+                    [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
                 )->getRowArray();
 
                 if (!$order) {
@@ -169,8 +205,10 @@ class FinanceService
 
             if ($saleId !== null) {
                 $sale = $this->db->query(
-                    'SELECT * FROM sales WHERE id = ? FOR UPDATE',
-                    [$saleId]
+                    'SELECT * FROM sales
+                     WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                     FOR UPDATE',
+                    [$saleId, $tenant['organization_id'], $tenant['organization_unit_id']]
                 )->getRowArray();
 
                 if (!$sale || $sale['status'] !== 'posted') {
@@ -193,6 +231,8 @@ class FinanceService
 
             $this->db->table('customer_payments')->insert([
                 'payment_number'        => $data['payment_number'],
+                'organization_id'       => $tenant['organization_id'],
+                'organization_unit_id'  => $tenant['organization_unit_id'],
                 'customer_id'           => $customerId,
                 'sale_id'               => $saleId,
                 'distribution_order_id' => $orderId,
@@ -207,7 +247,11 @@ class FinanceService
 
             if ($saleId !== null) {
                 $newPaid = round((float) $sale['paid_amount'] + $amount, 2);
-                $this->db->table('sales')->where('id', $saleId)->update([
+                $this->db->table('sales')
+                    ->where('id', $saleId)
+                    ->where('organization_id', $tenant['organization_id'])
+                    ->where('organization_unit_id', $tenant['organization_unit_id'])
+                    ->update([
                     'paid_amount'    => $newPaid,
                     'payment_status' => $newPaid + 0.0001 >= (float) $sale['total_amount'] ? 'paid' : 'partial',
                     'updated_by'     => $userId,
@@ -259,6 +303,7 @@ class FinanceService
         }
 
         $amount = (float) $data['amount'];
+        $tenant = $this->currentTenant();
 
         if (!is_finite($amount) || $amount <= 0) {
             throw new RuntimeException('Nominal pengeluaran harus lebih besar dari nol.');
@@ -269,6 +314,8 @@ class FinanceService
         try {
             $this->db->table('expenses')->insert([
                 'expense_number' => $data['expense_number'],
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'expense_date' => $data['expense_date'],
                 'category' => $data['category'],
                 'description' => $data['description'],
@@ -310,8 +357,14 @@ class FinanceService
      */
     public function getOutstanding(string $type, int $referenceId): array
     {
+        $tenant = $this->currentTenant();
+
         if ($type === 'sale') {
-            $sale = $this->db->table('sales')->where('id', $referenceId)->get()->getRowArray();
+            $sale = $this->db->table('sales')
+                ->where('id', $referenceId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->get()->getRowArray();
 
             if (!$sale || $sale['status'] !== 'posted') {
                 throw new RuntimeException('Penjualan tidak ditemukan atau belum diposting.');
@@ -338,7 +391,11 @@ class FinanceService
         }
 
         $item   = $config[$type];
-        $header = $this->db->table($item['header'])->where('id', $referenceId)->get()->getRowArray();
+        $header = $this->db->table($item['header'])
+            ->where('id', $referenceId)
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
+            ->get()->getRowArray();
 
         if (!$header) {
             throw new RuntimeException('Dokumen tagihan tidak ditemukan.');
@@ -347,6 +404,8 @@ class FinanceService
         $paidRow = $this->db->table($item['table'])
             ->selectSum('amount', 'total_paid')
             ->where($item['column'], $referenceId)
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
             ->get()->getRowArray();
 
         $total = (float) $header['total_amount'];
@@ -365,8 +424,12 @@ class FinanceService
      */
     private function createCashTransaction(array $data): void
     {
+        $tenant = $this->currentTenant();
+
         $this->db->table('cash_transactions')->insert([
             'transaction_number' => $data['transaction_number'],
+            'organization_id' => $tenant['organization_id'],
+            'organization_unit_id' => $tenant['organization_unit_id'],
             'transaction_date' => $data['transaction_date'],
             'transaction_type' => $data['transaction_type'],
             'reference_type' => $data['reference_type'],
@@ -393,9 +456,13 @@ class FinanceService
             throw new RuntimeException('Nominal pembayaran tidak valid.');
         }
 
+        $tenant = $this->currentTenant();
+
         $paidRow = $this->db->table($paymentTable)
             ->selectSum('amount', 'total_paid')
             ->where($referenceColumn, $referenceId)
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
             ->get()
             ->getRowArray();
 
