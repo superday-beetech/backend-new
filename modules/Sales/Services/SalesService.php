@@ -3025,6 +3025,14 @@ class SalesService
      */
     public function generateSaleNumber(): string
     {
+        // Legacy endpoint compatibility: tetap wajib memakai organisasi aktif.
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new BusinessRuleException('User tidak terautentikasi.');
+        }
+
+        $branch = $this->resolveBranchContext($userId);
+
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
             $number = 'POS-'
                 . $this->now()->format('Ymd-His')
@@ -3032,6 +3040,7 @@ class SalesService
                 . random_int(100000, 999999);
 
             $exists = $this->db->table('sales')
+                ->where('organization_id', $branch['organization_id'])
                 ->where('sale_number', $number)
                 ->countAllResults() > 0;
 
