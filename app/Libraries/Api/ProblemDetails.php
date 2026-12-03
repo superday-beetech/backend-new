@@ -29,6 +29,8 @@ final class ProblemDetails
         string $detail,
         array $errors = [],
         array $headers = [],
+        array $extensions = [],
+        ?string $instance = null,
     ): ResponseInterface {
         if ($status < 400 || $status > 599) {
             $status = 500;
@@ -76,13 +78,22 @@ final class ProblemDetails
             'title'      => $resolved->defaultTitle(),
             'status'     => $status,
             'detail'     => $safeDetail,
-            'instance'   => $path,
+            'instance'   => ($instance !== null && trim($instance) !== '') ? $instance : $path,
             'code'       => $customCode ?? $resolved->value,
             'request_id' => $requestId,
         ];
 
         if ($errors !== []) {
             $payload['errors'] = $errors;
+        }
+        foreach ($extensions as $name => $value) {
+            if (
+                is_string($name)
+                && preg_match('/^[a-z][a-z0-9_]{0,63}$/i', $name) === 1
+                && ! in_array($name, [...self::RESERVED, 'code', 'request_id', 'errors'], true)
+            ) {
+                $payload[$name] = $value;
+            }
         }
 
         // Extensions may not overwrite RFC 9457 fields or trace identity.
