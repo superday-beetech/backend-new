@@ -69,7 +69,17 @@ jobs:
       - name: Apply cakra_apps baseline migration (MySQL 8.4)
         env:
           CI_ENVIRONMENT: development
-        run: php spark migrate --namespace 'Modules\Core' --group apps
+        run: php spark migrate --namespace 'Modules\Core\Database\Migrations\Apps' --group apps
+
+      - name: Seed minimal Core tenant bootstrap
+        env:
+          CI_ENVIRONMENT: development
+        run: php spark db:seed CoreBootstrapSeeder
+
+      - name: Apply legacy Core boundary migrations on cakra
+        env:
+          CI_ENVIRONMENT: development
+        run: php spark migrate --namespace 'Modules\Core'
 
       - name: Verify complete baseline table counts
         run: |
