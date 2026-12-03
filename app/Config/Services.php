@@ -2,6 +2,7 @@
 
 namespace Config;
 
+use App\Libraries\DynamicRouter\AuthenticationResolver;
 use App\Libraries\SettingLibrary;
 use App\Libraries\Uploader;
 use App\Repositories\StorageFileRepository;
@@ -17,6 +18,8 @@ use App\Services\Storage\StorageMetadataService;
 use App\Services\Storage\StorageService;
 use App\Services\Storage\StorageValidationService;
 use Modules\Core\Services\OrganizationContextService;
+
+use Config\AuthPolicy;
 
 /**
  * Services Configuration file.
@@ -74,6 +77,18 @@ class Services extends BaseService
         }
 
         return new AccessControlService();
+    }
+
+    public static function authResolver(bool $getShared = true): AuthenticationResolver
+    {
+        if ($getShared) {
+            return static::getSharedInstance('authResolver');
+        }
+
+        return new AuthenticationResolver(
+            static::request(),
+            config(AuthPolicy::class)
+        );
     }
 
     /** Shared active organization context for all ERP modules. */
