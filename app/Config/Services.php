@@ -18,6 +18,7 @@ use App\Services\Storage\StorageMetadataService;
 use App\Services\Storage\StorageService;
 use App\Services\Storage\StorageValidationService;
 use Modules\Core\Services\OrganizationContextService;
+use Modules\Core\Services\OrganizationContextResolver;
 
 use Config\AuthPolicy;
 
@@ -100,6 +101,20 @@ class Services extends BaseService
         }
 
         return new OrganizationContextService();
+    }
+
+    /** Authentication-aware resolver for session and bearer-token requests. */
+    public static function organizationContextResolver(
+        bool $getShared = true
+    ): OrganizationContextResolver {
+        if ($getShared) {
+            return static::getSharedInstance('organizationContextResolver');
+        }
+
+        return new OrganizationContextResolver(
+            static::organizationContext(),
+            static::request()
+        );
     }
 
 
