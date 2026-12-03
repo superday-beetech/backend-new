@@ -812,7 +812,9 @@ class SalesService
 
         $this->saleNumberService->consume(
             $reservationKey,
-            $saleId
+            $saleId,
+            $branch['organization_id'],
+            $branch['unit_id']
         );
 
         $this->insertAdditionalCharges(
