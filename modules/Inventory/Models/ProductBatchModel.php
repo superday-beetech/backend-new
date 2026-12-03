@@ -12,6 +12,8 @@ class ProductBatchModel extends MasterModel
 
     protected $allowedFields = [
         'product_id',
+        'organization_id',
+        'organization_unit_id',
         'goods_receipt_item_id',
         'batch_number',
         'expired_at',
