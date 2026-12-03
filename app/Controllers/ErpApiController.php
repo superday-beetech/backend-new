@@ -55,23 +55,29 @@ class ErpApiController extends ApiController
         $payload = $this->request->getJSON(true);
 
         if (! is_array($payload) || ! isset($payload['keys'])) {
-            return $this->failValidationErrors([
-                'keys' => 'Daftar settings wajib dikirim.',
-            ]);
+            return $this->apiFail(
+                'Daftar settings wajib dikirim.',
+                422,
+                ['errors' => ['keys' => ['Daftar settings wajib dikirim.']]]
+            );
         }
 
         $keys = $payload['keys'];
 
         if (! is_array($keys) || ! array_is_list($keys)) {
-            return $this->failValidationErrors([
-                'keys' => 'Format keys harus berupa array.',
-            ]);
+            return $this->apiFail(
+                'Format keys harus berupa array.',
+                422,
+                ['errors' => ['keys' => ['Format keys harus berupa array.']]]
+            );
         }
 
         if (count($keys) > self::MAX_KEYS) {
-            return $this->failValidationErrors([
-                'keys' => 'Maksimal 100 settings per request.',
-            ]);
+            return $this->apiFail(
+                'Maksimal 100 settings per request.',
+                422,
+                ['errors' => ['keys' => ['Maksimal 100 settings per request.']]]
+            );
         }
 
         $keys = array_values(array_unique($keys));
@@ -84,9 +90,11 @@ class ErpApiController extends ApiController
                     $key
                 )
             ) {
-                return $this->failValidationErrors([
-                    'keys' => 'Format Class.Key tidak valid.',
-                ]);
+                return $this->apiFail(
+                    'Format Class.Key tidak valid.',
+                    422,
+                    ['errors' => ['keys' => ['Format Class.Key tidak valid.']]]
+                );
             }
         }
 
@@ -106,9 +114,7 @@ class ErpApiController extends ApiController
                 '[Settings API] ' . $e->getMessage()
             );
 
-            return $this->failServerError(
-                'Gagal mengambil konfigurasi.'
-            );
+            return $this->apiFail('Gagal mengambil konfigurasi.', 500);
         }
     }
     /**
@@ -167,7 +173,7 @@ class ErpApiController extends ApiController
             ->countAllResults();
 
         if (!$exists) {
-            return $this->failNotFound('Setting not found.');
+            return $this->apiFail('Setting tidak ditemukan.', 404);
         }
 
         return $this->respond([
