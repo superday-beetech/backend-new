@@ -134,14 +134,19 @@ final class OrganizationContextFilter implements FilterInterface
         string $message,
         int $status
     ): ResponseInterface {
-        return service('response')
-            ->setStatusCode($status)
-            ->setHeader('Cache-Control', 'no-store')
-            ->setJSON([
-                'status' => false,
-                'error' => $error,
-                'message' => $message,
-                'data' => null,
-            ]);
-    }
+        $code = match ($status) {
+            400 => ApiErrorCode::BAD_REQUEST,
+            401 => ApiErrorCode::UNAUTHENTICATED,
+            409 => ApiErrorCode::CONFLICT,
+            503 => ApiErrorCode::SERVICE_UNAVAILABLE,
+            default => ApiErrorCode::fromHttpStatus($status),
+        };
+
+        return ProblemDetails::respond(
+            service('response')->setHeader('Cache-Control', 'no-store'),
+            service('request'),
+            $code,
+            $status,
+            $message,
+        );
 }
