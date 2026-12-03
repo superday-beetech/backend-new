@@ -175,7 +175,7 @@ final class EnforceTenantDataBoundaries extends Migration
         )->getRowArray();
 
         $expression = strtolower((string) ($row['GENERATION_EXPRESSION'] ?? ''));
-        $normalized = preg_replace('/[\\s\\x60()]/', '', $expression);
+        $normalized = preg_replace('/[\s\x60()]/', '', $expression);
 
         if (
             !is_string($normalized)
