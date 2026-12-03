@@ -253,24 +253,65 @@ class SalesService
         );
     }
 
+    /*     public function postSale(
+            int $saleId,
+            array $payment,
+            int $userId
+        ): bool {
+            $this->assertPositiveId($saleId, 'Transaksi');
+            $this->assertPositiveId($userId, 'Pengguna');
+
+            return $this->transactional(function () use (
+                $saleId,
+                $payment,
+                $userId
+            ): bool {
+                $this->postSaleInternal($saleId, $payment, $userId);
+
+                return true;
+            });
+        } */
+
+
     public function postSale(
         int $saleId,
         array $payment,
-        int $userId
+        int $userId,
+        ?string $idempotencyKey = null
     ): bool {
         $this->assertPositiveId($saleId, 'Transaksi');
         $this->assertPositiveId($userId, 'Pengguna');
 
-        return $this->transactional(function () use (
+        if ($idempotencyKey === null || trim($idempotencyKey) === '') {
+            // Jalur kompatibilitas sementara.
+            // Controller sebaiknya selalu mengirim Idempotency-Key.
+            return $this->transactional(function () use (
+                $saleId,
+                $payment,
+                $userId
+            ): bool {
+                $this->postSaleInternal($saleId, $payment, $userId);
+
+                return true;
+            });
+        }
+
+        $result = $this->runIdempotentSaleMutation(
+            'post_sale',
             $saleId,
             $payment,
-            $userId
-        ): bool {
-            $this->postSaleInternal($saleId, $payment, $userId);
+            $userId,
+            $idempotencyKey,
+            function () use ($saleId, $payment, $userId): int {
+                $this->postSaleInternal($saleId, $payment, $userId);
 
-            return true;
-        });
+                return $saleId;
+            }
+        );
+
+        return $result === $saleId;
     }
+
 
     public function checkout(
         array $data,
@@ -406,6 +447,160 @@ class SalesService
 
         return hash('sha256', $json);
     }
+
+
+    /**
+     * Menjalankan mutasi transaksi dengan idempotency key.
+     *
+     * Satu key hanya boleh digunakan untuk satu operasi dan satu payload.
+     * Hasil mutasi disimpan pada sale_sync_requests.sale_id.
+     *
+     * @param callable():int $callback
+     */
+    private function runIdempotentSaleMutation(
+        string $operation,
+        int $saleId,
+        array $payload,
+        int $userId,
+        string $idempotencyKey,
+        callable $callback
+    ): int {
+        $idempotencyKey = trim($idempotencyKey);
+
+        if ($idempotencyKey === '' || strlen($idempotencyKey) > 128) {
+            throw new InvalidArgumentException(
+                'Idempotency-Key wajib diisi dan maksimal 128 karakter.'
+            );
+        }
+
+        $branch = $this->resolveBranchContext($userId);
+
+        $hashPayload = [
+            'operation' => $operation,
+            'sale_id'   => $saleId,
+            'branch'    => [
+                $branch['organization_id'],
+                $branch['unit_id'],
+            ],
+            'payload'   => $this->normalizeHashValue($payload),
+        ];
+
+        $payloadHash = hash(
+            'sha256',
+            json_encode(
+                $hashPayload,
+                JSON_UNESCAPED_UNICODE
+                    | JSON_UNESCAPED_SLASHES
+                    | JSON_THROW_ON_ERROR
+            )
+        );
+
+        return $this->transactional(function () use (
+            $operation,
+            $saleId,
+            $userId,
+            $idempotencyKey,
+            $payloadHash,
+            $branch,
+            $callback
+        ): int {
+            $now = $this->nowString();
+
+            $inserted = $this->db->query(
+                'INSERT INTO sale_sync_requests
+                (
+                    user_id,
+                    idempotency_key,
+                    payload_hash,
+                    organization_id,
+                    organization_unit_id,
+                    sale_id,
+                    created_at,
+                    updated_at
+                )
+             VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+             ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
+                [
+                    $userId,
+                    $idempotencyKey,
+                    $payloadHash,
+                    $branch['organization_id'],
+                    $branch['unit_id'],
+                    $now,
+                    $now,
+                ]
+            );
+
+            if ($inserted === false) {
+                throw new RuntimeException(
+                    "Gagal membuat idempotency record {$operation}."
+                );
+            }
+
+            $request = $this->db->query(
+                'SELECT id, payload_hash, sale_id
+             FROM sale_sync_requests
+             WHERE user_id = ?
+               AND idempotency_key = ?
+             FOR UPDATE',
+                [$userId, $idempotencyKey]
+            )->getRowArray();
+
+            if (!$request) {
+                throw new RuntimeException(
+                    'Idempotency record tidak ditemukan.'
+                );
+            }
+
+            if (!hash_equals(
+                (string) $request['payload_hash'],
+                $payloadHash
+            )) {
+                throw new ConflictException(
+                    'Idempotency-Key sudah digunakan untuk operasi atau payload berbeda.'
+                );
+            }
+
+            // Request sebelumnya sudah berhasil.
+            if ($request['sale_id'] !== null) {
+                $storedSaleId = (int) $request['sale_id'];
+
+                if ($storedSaleId !== $saleId) {
+                    throw new ConflictException(
+                        'Idempotency-Key terikat pada transaksi lain.'
+                    );
+                }
+
+                return $storedSaleId;
+            }
+
+            // Seluruh mutasi harus terjadi dalam transaksi yang sama.
+            $resultSaleId = (int) $callback();
+
+            if ($resultSaleId !== $saleId) {
+                throw new RuntimeException(
+                    'Hasil mutasi tidak sesuai dengan transaksi yang diminta.'
+                );
+            }
+
+            $updated = $this->db->table('sale_sync_requests')
+                ->where('id', (int) $request['id'])
+                ->where('sale_id', null)
+                ->update([
+                    'sale_id'    => $resultSaleId,
+                    'updated_at' => $this->nowString(),
+                ]);
+
+            if (!$updated || $this->db->affectedRows() !== 1) {
+                throw new RuntimeException(
+                    'Gagal menyimpan hasil idempotency.'
+                );
+            }
+
+            return $resultSaleId;
+        });
+    }
+
 
     // =========================================================
     // DRAFT CREATION
@@ -585,6 +780,226 @@ class SalesService
 
         return $saleId;
     }
+
+
+    public function updateDraft(
+        int $saleId,
+        array $data,
+        int $userId,
+        ?string $idempotencyKey = null
+    ): int {
+        $this->assertPositiveId($saleId, 'Transaksi');
+        $this->assertPositiveId($userId, 'Pengguna');
+
+        if ($idempotencyKey !== null && trim($idempotencyKey) !== '') {
+            return $this->runIdempotentSaleMutation(
+                'update_draft',
+                $saleId,
+                $data,
+                $userId,
+                $idempotencyKey,
+                function () use ($saleId, $data, $userId): int {
+                    return $this->updateDraftInternal(
+                        $saleId,
+                        $data,
+                        $userId
+                    );
+                }
+            );
+        }
+
+        return $this->transactional(
+            fn (): int => $this->updateDraftInternal(
+                $saleId,
+                $data,
+                $userId
+            )
+        );
+    }
+
+    /**
+     * Memperbarui draft beserta item dan biaya tambahan.
+     * Semua perubahan dilakukan dalam transaksi yang sama.
+     */
+    private function updateDraftInternal(
+        int $saleId,
+        array $data,
+        int $userId
+    ): int {
+        // Lock header dan validasi hak akses organisasi/unit.
+        $sale = $this->lockSaleHeader($saleId, $userId);
+
+        // Hanya draft yang boleh diedit.
+        // Transaksi held harus di-resume terlebih dahulu.
+        if (($sale['status'] ?? null) !== 'draft') {
+            throw new ConflictException(
+                'Hanya transaksi draft yang dapat diperbarui.'
+            );
+        }
+
+        $branch = $this->resolveBranchContext($userId);
+
+        // Validasi item wajib tersedia.
+        $items = $data['items'] ?? null;
+
+        if (!is_array($items) || $items === []) {
+            throw new InvalidArgumentException(
+                'Item penjualan belum diisi.'
+            );
+        }
+
+        if (count($items) > self::MAX_ITEMS) {
+            throw new InvalidArgumentException(
+                'Jumlah item melebihi batas ' . self::MAX_ITEMS . '.'
+            );
+        }
+
+        // Jika customer_id tidak dikirim, pertahankan pelanggan sebelumnya.
+        if (!array_key_exists('customer_id', $data)) {
+            $data['customer_id'] = $sale['customer_id'] ?? null;
+        }
+
+        $customerId = $this->resolveCustomerId(
+            $data,
+            $branch['organization_id']
+        );
+
+        $customerType = $this->resolveCustomerPriceType($customerId);
+
+        [$subtotal, $preparedItems] = $this->prepareItems(
+            $items,
+            $customerType
+        );
+
+        // Validasi diskon transaksi.
+        $headerDiscount = round(
+            $this->numericValue(
+                $data['discount_amount'] ?? 0,
+                'Diskon transaksi'
+            ),
+            2
+        );
+
+        $this->assertNonNegative(
+            $headerDiscount,
+            'Diskon transaksi'
+        );
+
+        if ($headerDiscount > $subtotal) {
+            throw new InvalidArgumentException(
+                'Diskon transaksi melebihi subtotal.'
+            );
+        }
+
+        // Validasi pajak.
+        $taxAmount = round(
+            $this->numericValue(
+                $data['tax_amount'] ?? 0,
+                'Pajak'
+            ),
+            2
+        );
+
+        $this->assertNonNegative($taxAmount, 'Pajak');
+
+        // Validasi biaya tambahan.
+        $charges = $this->prepareAdditionalCharges(
+            $data['additional_charges'] ?? []
+        );
+
+        $chargesTotal = round(
+            array_sum(array_column($charges, 'amount')),
+            2
+        );
+
+        // Hitung ulang total di server.
+        $totalAmount = round(
+            $subtotal
+            - $headerDiscount
+            + $taxAmount
+            + $chargesTotal,
+            2
+        );
+
+        if (!is_finite($totalAmount) || $totalAmount <= 0) {
+            throw new InvalidArgumentException(
+                'Total penjualan harus lebih besar dari nol.'
+            );
+        }
+
+        $now = $this->nowString();
+
+        // Tanggal tetap menggunakan tanggal lama jika tidak dikirim.
+        $saleDate = array_key_exists('sale_date', $data)
+            ? $this->normalizeDate($data['sale_date'])
+            : (string) $sale['sale_date'];
+
+        $notes = array_key_exists('notes', $data)
+            ? $this->nullableString($data['notes'])
+            : ($sale['notes'] ?? null);
+
+        // Update header.
+        $updated = $this->db->table('sales')
+            ->where('id', $saleId)
+            ->where('organization_id', $branch['organization_id'])
+            ->where('organization_unit_id', $branch['unit_id'])
+            ->where('status', 'draft')
+            ->update([
+                'customer_id'     => $customerId,
+                'sale_date'       => $saleDate,
+                'subtotal'        => $subtotal,
+                'discount_amount' => $headerDiscount,
+                'tax_amount'      => $taxAmount,
+                'total_amount'    => $totalAmount,
+                'notes'           => $notes,
+                'updated_by'      => $userId,
+                'updated_at'      => $now,
+            ]);
+
+        if ($updated === false) {
+            throw new ConflictException(
+                'Draft gagal diperbarui atau sudah berubah.'
+            );
+        }
+
+        // Hapus item lama. Aman karena status masih draft dan belum diposting.
+        $deletedItems = $this->db->table('sale_items')
+            ->where('sale_id', $saleId)
+            ->delete();
+
+        if ($deletedItems === false) {
+            throw new RuntimeException(
+                'Gagal menghapus item transaksi sebelumnya.'
+            );
+        }
+
+        // Hapus biaya tambahan lama.
+        $deletedCharges = $this->db->table('sale_additional_charges')
+            ->where('sale_id', $saleId)
+            ->delete();
+
+        if ($deletedCharges === false) {
+            throw new RuntimeException(
+                'Gagal menghapus biaya tambahan sebelumnya.'
+            );
+        }
+
+        // Simpan ulang item dan biaya tambahan.
+        $this->insertSaleItems(
+            $saleId,
+            $preparedItems,
+            $now
+        );
+
+        $this->insertAdditionalCharges(
+            $saleId,
+            $charges,
+            $now
+        );
+
+        return $saleId;
+    }
+
 
     // =========================================================
     // ADDITIONAL CHARGES
