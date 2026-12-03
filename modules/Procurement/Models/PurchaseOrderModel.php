@@ -12,6 +12,8 @@ class PurchaseOrderModel extends MasterModel
 
     protected $allowedFields = [
     'order_number',
+        'organization_id',
+        'organization_unit_id',
     'supplier_id',
     'purchase_mode',
     'order_date',
