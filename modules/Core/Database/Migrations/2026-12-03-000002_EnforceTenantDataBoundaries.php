@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace App\Database\Migrations;
+namespace Modules\Core\Database\Migrations;
 
 use CodeIgniter\Database\BaseConnection;
 use CodeIgniter\Database\Migration;
