@@ -12,7 +12,7 @@
 The checked-in SQL snapshots were converted into complete baseline schema migrations:
 
 - `App\\Database\\Migrations\\CakraBaselineSchema`: 36 tables, 83 ALTER statements. The original `migrations` history table is deliberately excluded; CI4 owns migration history.
-- `Modules\\Core\\Database\\Migrations\\CakraAppsBaselineSchema`: 50 tables, 133 ALTER statements; explicitly uses the `apps` connection group.
+- `Modules\\Core\\Database\\Migrations\\Apps\\CakraAppsBaselineSchema`: 50 tables, 133 ALTER statements; explicitly uses the `apps` connection group. It lives in a dedicated sub-namespace so it does not get mixed with legacy Core migrations.
 
 The migrations include table definitions, indexes, primary keys, unique constraints, and foreign-key changes represented by the source dump's CREATE/ALTER statements. The source snapshots remain `modules/cakra.sql` and `modules/cakra_apps.sql`.
 
@@ -24,10 +24,12 @@ For a new installation, create two empty MySQL databases first, then run each na
 
 ```bash
 php spark migrate --namespace App
-php spark migrate --namespace Modules\\Core --group apps
+php spark migrate --namespace 'Modules\\Core\\Database\\Migrations\\Apps' --group apps
+php spark db:seed CoreBootstrapSeeder
+php spark migrate --namespace 'Modules\\Core'
 ```
 
-Confirm the CI4 version's CLI namespace/group options in the deployment environment before production use. The module migration also declares `$DBGroup = 'apps'`, so it cannot silently fall back to `default`.
+The sequence matters because the legacy Core boundary migrations are intentionally on the `cakra` connection and backfill `cakra_apps` through an explicit second connection. `CoreBootstrapSeeder` inserts only the two organizations and three organization units from the snapshot; it creates no users or memberships. The `cakra_apps` baseline has a separate namespace to avoid running the legacy Core migrations against the wrong database. The module baseline also declares `$DBGroup = 'apps'`, so it cannot silently fall back to `default`.
 
 ## Existing installations / adoption
 
