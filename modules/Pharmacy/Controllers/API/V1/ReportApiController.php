@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Modules\Pharmacy\Controllers\API\V1;
 
 use App\Core\ApiController;
+use CodeIgniter\HTTP\ResponseInterface;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use InvalidArgumentException;
