@@ -16,6 +16,7 @@ class AuthenticationResolver
 
     private ?User $resolvedUser = null;
     private bool $userResolved = false;
+    private ?string $resolvedMethod = null;
 
     private AuthPolicy $policy;
 
@@ -80,6 +81,14 @@ class AuthenticationResolver
         return $this->getAuthenticatedUser() !== null;
     }
 
+    /** Returns the authenticated request channel: session, token, or null. */
+    public function getAuthenticationMethod(): ?string
+    {
+        $this->getAuthenticatedUser();
+
+        return $this->resolvedMethod;
+    }
+
     public function getAuthenticatedUser(): ?User
     {
         if ($this->userResolved) {
@@ -105,19 +114,52 @@ class AuthenticationResolver
 
     private function resolveApiUser(): ?User
     {
+        // Explicit Bearer credentials are authoritative. An invalid token
+        // must never silently fall back to a browser session.
+        $bearerToken = $this->getBearerToken();
+
+        if ($bearerToken !== '') {
+            if (! $this->hasAuthenticator($this->policy->apiAuthenticators, ['tokens', 'bearer'])) {
+                return null;
+            }
+
+            $user = $this->authenticateToken($bearerToken);
+
+            if ($user !== null) {
+                $this->resolvedMethod = 'token';
+            }
+
+            return $user;
+        }
+
         foreach ($this->policy->apiAuthenticators as $authenticator) {
+            if (in_array(strtolower((string) $authenticator), ['tokens', 'bearer'], true)) {
+                continue;
+            }
+
             $user = match (strtolower((string) $authenticator)) {
                 'session' => $this->getSessionUser(),
-                'tokens', 'bearer' => $this->authenticateToken($this->getBearerToken()),
                 default => null,
             };
 
             if ($user !== null) {
+                $this->resolvedMethod = 'session';
                 return $user;
             }
         }
 
         return null;
+    }
+
+    private function hasAuthenticator(array $authenticators, array $accepted): bool
+    {
+        foreach ($authenticators as $authenticator) {
+            if (in_array(strtolower((string) $authenticator), $accepted, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function resolveWebUser(): ?User
@@ -132,6 +174,7 @@ class AuthenticationResolver
             };
 
             if ($user !== null) {
+                $this->resolvedMethod = strtolower($authenticator) === 'session' ? 'session' : 'token';
                 return $user;
             }
         }
