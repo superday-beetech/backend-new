@@ -8,6 +8,7 @@ use App\Core\ApiController;
 use Config\Database;
 use DateTimeImmutable;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Procurement\Models\GoodsReceiptItemModel;
 use Modules\Procurement\Models\GoodsReceiptModel;
 use Modules\Procurement\Models\PurchaseOrderItemModel;
@@ -44,6 +45,24 @@ class GoodsReceiptApiController extends ApiController
         $this->goodsReceiptItemModel = new GoodsReceiptItemModel();
     }
 
+    private function currentTenant(): array
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     /**
      * GET /api/v1/pharmacy/goods-receipts
      */
@@ -58,7 +77,10 @@ class GoodsReceiptApiController extends ApiController
         $status = trim((string) $this->request->getGet('status'));
         $purchaseOrderId = (int) $this->request->getGet('purchase_order_id');
 
+        $tenant = $this->currentTenant();
         $builder = $this->db->table('goods_receipts gr')
+            ->where('gr.organization_id', $tenant['organization_id'])
+            ->where('gr.organization_unit_id', $tenant['organization_unit_id'])
             ->select([
                 'gr.*',
                 'po.order_number',
@@ -67,6 +89,8 @@ class GoodsReceiptApiController extends ApiController
             ->join(
                 'purchase_orders po',
                 'po.id = gr.purchase_order_id'
+                    . ' AND po.organization_id = gr.organization_id'
+                    . ' AND po.organization_unit_id = gr.organization_unit_id',
             )
             ->join(
                 'suppliers s',
@@ -124,6 +148,7 @@ class GoodsReceiptApiController extends ApiController
         }
 
         try {
+            $tenant = $this->currentTenant();
             $receipt = $this->db->table('goods_receipts gr')
                 ->select([
                     'gr.*',
@@ -134,9 +159,18 @@ class GoodsReceiptApiController extends ApiController
                     's.email AS supplier_email',
                     's.address AS supplier_address',
                 ])
-                ->join('purchase_orders po', 'po.id = gr.purchase_order_id', 'left')
+                ->join(
+                    'purchase_orders po',
+                    'po.id = gr.purchase_order_id'
+                        . ' AND po.organization_id = gr.organization_id'
+                        . ' AND po.organization_unit_id = gr.organization_unit_id',
+                    'left',
+                    false
+                )
                 ->join('suppliers s', 's.id = po.supplier_id', 'left')
                 ->where('gr.id', $id)
+                ->where('gr.organization_id', $tenant['organization_id'])
+                ->where('gr.organization_unit_id', $tenant['organization_unit_id'])
                 ->get()
                 ->getRowArray();
 
@@ -217,14 +251,16 @@ class GoodsReceiptApiController extends ApiController
 
         try {
             $this->validateGoodsReceiptPayload($data);
+            $tenant = $this->currentTenant();
 
             $this->db->transBegin();
 
             $purchaseOrderId = (int) $data['purchase_order_id'];
 
-            $purchaseOrder = $this->purchaseOrderModel->find(
-                $purchaseOrderId
-            );
+            $purchaseOrder = $this->purchaseOrderModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($purchaseOrderId);
 
             if (!$purchaseOrder) {
                 throw new RuntimeException(
@@ -239,6 +275,8 @@ class GoodsReceiptApiController extends ApiController
             }
 
             $receiptId = $this->goodsReceiptModel->insert([
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'receipt_number' => trim($data['receipt_number']),
                 'purchase_order_id' => $purchaseOrderId,
                 'received_date' => $data['received_date'],
@@ -309,7 +347,10 @@ class GoodsReceiptApiController extends ApiController
 
             $this->db->transCommit();
 
-            $receipt = $this->goodsReceiptModel->find($receiptId);
+            $receipt = $this->goodsReceiptModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($receiptId);
 
             $receipt['items'] = $this->goodsReceiptItemModel
                 ->where('goods_receipt_id', $receiptId)
