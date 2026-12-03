@@ -30,6 +30,13 @@ class Cors extends BaseConfig
             return preg_match('#^https?://[a-z0-9.\-]+(:\d+)?$#i', $o) === 1;
         }));
         $this->default['allowedOrigins'] = $origins;
+        if ($origins === [] || count($origins) !== count(array_filter(array_map('trim', explode(',', $env))))) {
+            log_message(
+                'critical',
+                '[CORS] Sebagian atau seluruh cors.allowedOrigins tidak valid dan diabaikan. '
+                . 'Format: scheme://host[:port] tanpa path/garis miring akhir. Nilai: ' . $env
+            );
+        }
         $this->default['allowedOriginsPatterns'] = [];
 
         $this->default['supportsCredentials'] = true;
@@ -40,7 +47,8 @@ class Cors extends BaseConfig
             'Authorization',
             'X-Request-ID',
             'X-Requested-With',
-            'X-CSRF-TOKEN'
+            'X-CSRF-TOKEN',
+            'Idempotency-Key',
         ];
 
         $this->default['exposedHeaders'] = [
