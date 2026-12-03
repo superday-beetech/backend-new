@@ -409,6 +409,7 @@ class OrganizationMembershipService
         try {
             $this->lockUsers([(int) $membership['user_id']]);
 
+            // Nonaktifkan membership dan lepaskan default organisasi.
             $updated = $this->memberships->update(
                 $membershipId,
                 [
@@ -419,6 +420,22 @@ class OrganizationMembershipService
 
             if (!$updated) {
                 throw new RuntimeException($this->getModelErrors());
+            }
+
+            // Unit default tidak boleh tertinggal pada membership nonaktif.
+            $pivotUpdated = $this->db
+                ->table('core_organization_membership_units')
+                ->where('membership_id', $membershipId)
+                ->where('organization_id', $organizationId)
+                ->update([
+                    'is_default' => 0,
+                    'updated_at' => date('Y-m-d H:i:s'),
+                ]);
+
+            if ($pivotUpdated === false) {
+                throw new RuntimeException(
+                    'Gagal menghapus default unit membership.'
+                );
             }
 
             $this->commitOrFail('Gagal menonaktifkan membership.');
