@@ -12,9 +12,17 @@ final class DocumentNumberService
 {
     private const MAX_SEQUENCE = 999999;
 
+    private readonly \Closure $clock;
+
+    /** @var array<string,string> */
+    private array $prefixCache = [];
+
     public function __construct(
-        private readonly BaseConnection $db
+        private readonly BaseConnection $db,
+        ?\Closure $clock = null
     ) {
+        $this->clock = $clock
+            ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable('now');
     }
 
     /**
@@ -102,28 +110,40 @@ final class DocumentNumberService
      * Ensure allocation runs inside a transaction.
      * Pada driver MySQLi CI4, transBegin() mematikan autocommit.
      */
+    /*  private function assertActiveTransaction(): void
+     {
+         $query = $this->db->query('SELECT @@autocommit AS ac');
+
+         if ($query === false) {
+             $this->throwDatabaseError('Memeriksa status transaksi');
+         }
+
+         $row = $query->getRowArray();
+
+         if ((int) ($row['ac'] ?? 1) !== 0) {
+             throw new RuntimeException(
+                 'DocumentNumberService::next() harus dipanggil di dalam transaksi database.'
+             );
+         }
+     }
+ */
     private function assertActiveTransaction(): void
     {
-        $query = $this->db->query('SELECT @@autocommit AS ac');
-
-        if ($query === false) {
-            $this->throwDatabaseError('Memeriksa status transaksi');
-        }
-
-        $row = $query->getRowArray();
-
-        if ((int) ($row['ac'] ?? 1) !== 0) {
+        if ($this->db->transDepth < 1) {
             throw new RuntimeException(
                 'DocumentNumberService::next() harus dipanggil di dalam transaksi database.'
             );
         }
     }
-
     /**
      * Retrieve active document prefix.
      */
     private function getActivePrefix(string $documentType): string
     {
+        if (isset($this->prefixCache[$documentType])) {
+            return $this->prefixCache[$documentType];
+        }
+
         $query = $this->db->query(
             'SELECT prefix
              FROM document_number_types
@@ -296,12 +316,17 @@ final class DocumentNumberService
     {
         $error = $this->db->error();
 
-        throw new RuntimeException(sprintf(
-            '%s gagal. Database error [%s]: %s',
+        log_message('error', sprintf(
+            'doc_number.db_error operation="%s" code=%s message=%s',
             $operation,
             $error['code'] ?? 'UNKNOWN',
             $error['message'] ?? 'Unknown database error'
         ));
+
+        throw new RuntimeException(
+            'Terjadi kesalahan pada database saat membuat nomor dokumen.',
+            (int) ($error['code'] ?? 0)
+        );
     }
 
     private function validateDocumentType(string $documentType): void
