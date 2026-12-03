@@ -39,6 +39,7 @@ final class EnforceTenantDataBoundaries extends Migration
         'stock_opnames',
         'supplier_payments',
         'prescriptions',
+        'product_recalls',
     ];
 
     private const ORGANIZATION_SCOPED_TABLES = [
@@ -46,12 +47,26 @@ final class EnforceTenantDataBoundaries extends Migration
         'suppliers',
         'doctors',
         'product_prices',
+        'print_templates',
     ];
 
     public function up(): void
     {
         $this->assertCoreTenantExists();
         $apps = Database::connect('apps');
+
+        // Preflight every target table and all pre-existing ownership values
+        // before changing any schema, avoiding a half-applied migration when
+        // a historical row contradicts the confirmed mapping.
+        foreach (self::UNIT_SCOPED_TABLES as $table) {
+            $this->assertAppsTableExists($apps, $table);
+            $this->assertExistingTenantValue($apps, $table, 'organization_id', self::ORGANIZATION_ID);
+            $this->assertExistingTenantValue($apps, $table, 'organization_unit_id', self::ORGANIZATION_UNIT_ID);
+        }
+        foreach (self::ORGANIZATION_SCOPED_TABLES as $table) {
+            $this->assertAppsTableExists($apps, $table);
+            $this->assertExistingTenantValue($apps, $table, 'organization_id', self::ORGANIZATION_ID);
+        }
 
         foreach (self::UNIT_SCOPED_TABLES as $table) {
             $this->assertAppsTableExists($apps, $table);
@@ -138,6 +153,26 @@ final class EnforceTenantDataBoundaries extends Migration
         $apps->query(
             'ALTER TABLE ' . $table . ' ADD COLUMN ' . $column . ' BIGINT UNSIGNED NULL'
         );
+    }
+
+    private function assertExistingTenantValue(BaseConnection $apps, string $table, string $column, int $tenantId): void
+    {
+        if (! $this->appsFieldExists($apps, $table, $column)) {
+            return;
+        }
+
+        $row = $apps->query(
+            'SELECT COUNT(*) AS total FROM ' . $table .
+            ' WHERE ' . $column . ' IS NOT NULL AND ' . $column . ' <> 0 AND ' . $column . ' <> ?',
+            [$tenantId]
+        )->getRowArray();
+
+        if ((int) ($row['total'] ?? 0) > 0) {
+            throw new RuntimeException(
+                'Tenant migration preflight failed: ' . $table . '.' . $column
+                . ' contains a non-empty value outside the confirmed tenant mapping.'
+            );
+        }
     }
 
     private function backfillTenantColumn(BaseConnection $apps, string $table, string $column, int $tenantId): void
