@@ -1077,31 +1077,13 @@ abstract class DynamicRouterBase extends Controller
         };
 
         $apiFallbackHandler = function (string $message, int $status, string $code) {
-            $incomingRequestId = trim(
-                $this->request->getHeaderLine('X-Request-ID')
+            return ProblemDetails::respond(
+                $this->response,
+                $this->request,
+                $code,
+                $status,
+                $message,
             );
-
-            $requestId = preg_match(
-                '/^[A-Za-z0-9._-]{8,64}$/',
-                $incomingRequestId
-            ) === 1
-                ? $incomingRequestId
-                : bin2hex(random_bytes(16));
-
-            $this->response->setHeader('X-Request-ID', $requestId);
-
-            $payload = [
-                'status'     => 'error',
-                'error'      => true,
-                'code'       => $code,
-                'message'    => $message,
-                'data'       => null,
-                'request_id' => $requestId,
-            ];
-            return $this->response
-                ->setStatusCode($status)
-                ->setContentType('application/json', 'UTF-8')
-                ->setJSON($payload);
         };
 
         $fallbackHandler = function (string $message, int $status, string $code) use (
