@@ -146,8 +146,10 @@ final class SaleNumberService
                 'SELECT *
                  FROM sales_number_reservations
                  WHERE reservation_key = ?
+                   AND organization_id = ?
+                   AND organization_unit_id = ?
                  FOR UPDATE',
-                [$reservationKey]
+                [$reservationKey, $organizationId, $organizationUnitId]
             )->getRowArray();
 
             if ($existing !== null) {
@@ -292,8 +294,10 @@ final class SaleNumberService
             'SELECT *
              FROM sales_number_reservations
              WHERE reservation_key = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-            [$reservationKey]
+            [$reservationKey, $organizationId, $organizationUnitId]
         )->getRowArray();
 
         if ($reservation === null) {
@@ -338,7 +342,9 @@ final class SaleNumberService
      */
     public function consume(
         string $reservationKey,
-        int $saleId
+        int $saleId,
+        int $organizationId,
+        int $organizationUnitId
     ): void {
         $reservationKey = trim($reservationKey);
 
@@ -354,8 +360,10 @@ final class SaleNumberService
             'SELECT id, sale_id, status
              FROM sales_number_reservations
              WHERE reservation_key = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-            [$reservationKey]
+            [$reservationKey, $organizationId, $organizationUnitId]
         )->getRowArray();
 
         if ($reservation === null) {
@@ -378,6 +386,8 @@ final class SaleNumberService
 
         $updated = $this->db->table('sales_number_reservations')
             ->where('id', (int) $reservation['id'])
+            ->where('organization_id', $organizationId)
+            ->where('organization_unit_id', $organizationUnitId)
             ->where('status', 'reserved')
             ->where('sale_id', null)
             ->update([
