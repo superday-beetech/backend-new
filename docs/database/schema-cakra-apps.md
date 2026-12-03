@@ -1,35 +1,28 @@
 # Schema inventory: `cakra_apps`
 
-## Scope
+## Snapshot facts
 
-This document describes the application/ERP database. Exact columns, indexes,
-foreign keys, and row counts must be generated from the current schema and
-verified against the live database.
+- Source: `modules/cakra_apps.sql`
+- Database: `cakra_apps`
+- Snapshot server: MySQL 8.4.3
+- Tables in dump: 50
+- ALTER statements: 133
+- Data-bearing tables in dump: 36; these rows are intentionally not part of the baseline migration.
 
 ## Ownership
 
 - CI4 connection group: `apps`
-- Database name: `cakra_apps`
 - Migration source: `modules/Core/Database/Migrations`
 - Seed source: `modules/Core/Database/Seeds`
 
-## Domain areas to inventory
+## Domains
 
-The application database contains operational domains such as catalog/master
-data, pharmacy, sales/POS, inventory, procurement, finance, distribution,
-logistics, and returns. The inventory must be derived from the actual current
-schema rather than assuming every module has the same tenancy model.
+The snapshot contains product/pharmacy master data, customers and suppliers, sales/POS, sale items and payments, stock movements and stock opname, procurement and goods receipts, purchase returns, distribution orders and deliveries, cash transactions, expenses, prescriptions, product recalls, and supporting reference tables.
 
-## Required inventory fields
+## Baseline
 
-For every table, record: purpose, owning module, primary key, foreign keys,
-unique constraints, indexes, organization/unit ownership, shared-vs-tenant data
-classification, soft-delete behavior, migration owner, and transactional
-retention requirements.
+`2026-12-04-000001_CakraAppsBaselineSchema.php` contains all 50 table definitions and all 133 ALTER statements from the snapshot. It explicitly selects the `apps` connection.
 
-## Tenant review
+## Tenant review still required
 
-For every tenant-owned table, verify that organization scope is represented and
-enforced. For every child table, verify parent-child tenant consistency at the
-database and service layers where feasible. Nullable organization IDs must have
-an explicit shared-data meaning; null must not become an accidental bypass.
+A complete schema baseline does not prove tenant isolation. Review organization and unit ownership, nullable shared records, and composite parent-child foreign keys independently. Do not seed historical customers, orders, sales, payments, stock movements, or other transactional rows from the dump.
