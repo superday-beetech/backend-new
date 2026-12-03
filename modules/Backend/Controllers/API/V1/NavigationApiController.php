@@ -230,10 +230,7 @@ class NavigationApiController extends ApiController
                 $db->transRollback();
             }
 
-            return $this->response->setStatusCode(422)->setJSON([
-                'status'  => 'error',
-                'message' => $e->getMessage(),
-            ]);
+            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
             if ($transactionStarted) {
                 $db->transRollback();
@@ -241,10 +238,7 @@ class NavigationApiController extends ApiController
 
             log_message('error', '[Navigation API][create] ' . $e->getMessage());
 
-            return $this->response->setStatusCode(500)->setJSON([
-                'status'  => 'error',
-                'message' => 'Menu gagal disimpan. Periksa log aplikasi.',
-            ]);
+            return $this->apiFail('Menu gagal disimpan.', 500);
         }
     }
 
@@ -269,17 +263,11 @@ class NavigationApiController extends ApiController
                 'csrf_token' => csrf_hash(),
             ]);
         } catch (InvalidArgumentException $e) {
-            return $this->response->setStatusCode(422)->setJSON([
-                'status'  => 'error',
-                'message' => $e->getMessage(),
-            ]);
+            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
             log_message('error', '[Navigation API][updateOrder] ' . $e->getMessage());
 
-            return $this->response->setStatusCode(500)->setJSON([
-                'status'  => 'error',
-                'message' => 'Struktur menu gagal diperbarui.',
-            ]);
+            return $this->apiFail('Struktur menu gagal diperbarui.', 500);
         }
     }
 
@@ -330,10 +318,7 @@ class NavigationApiController extends ApiController
             $db->transRollback();
             log_message('error', '[Navigation API][destroy] ' . $e->getMessage());
 
-            return $this->response->setStatusCode(500)->setJSON([
-                'status'  => 'error',
-                'message' => 'Menu gagal dihapus.',
-            ]);
+            return $this->apiFail('Menu gagal dihapus.', 500);
         }
     }
 
@@ -351,10 +336,7 @@ class NavigationApiController extends ApiController
         } catch (Throwable $e) {
             log_message('error', '[Navigation API][syncMenuPreview] ' . $e->getMessage());
 
-            return $this->response->setStatusCode(500)->setJSON([
-                'status'  => 'error',
-                'message' => 'Gagal memuat data sinkronisasi menu.',
-            ]);
+            return $this->apiFail('Gagal memuat data sinkronisasi menu.', 500);
         }
     }
 
@@ -392,10 +374,7 @@ class NavigationApiController extends ApiController
         } catch (Throwable $e) {
             log_message('error', '[Navigation API][syncMenuSave] ' . $e->getMessage());
 
-            return $this->response->setStatusCode(500)->setJSON([
-                'status'  => 'error',
-                'message' => 'Sinkronisasi gagal. Tidak ada perubahan yang disimpan.',
-            ]);
+            return $this->apiFail('Sinkronisasi gagal. Tidak ada perubahan yang disimpan.', 500);
         }
     }
 
