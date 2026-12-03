@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Modules\Master\Controllers\API\V1;
 
 use App\Core\ApiController;
+use Modules\Core\Services\OrganizationContextService;
 use Modules\Master\Models\CustomerModel;
+use RuntimeException;
 use Throwable;
 
 class HomesController extends ApiController
@@ -18,10 +20,30 @@ class HomesController extends ApiController
         $this->customerModel = new CustomerModel();
     }
 
+    private function currentOrganizationId(): int
+    {
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+        return $organizationId;
+    }
+
     public function index()
     {
         try {
-            $builder = $this->customerModel;
+            $organizationId = $this->currentOrganizationId();
+            $builder = $this->customerModel
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $organizationId)
+                ->groupEnd();
 
             $search = trim((string) $this->request->getGet('search'));
 
@@ -68,7 +90,13 @@ class HomesController extends ApiController
                 return $this->apiFail('ID pelanggan tidak valid.', 400);
             }
 
-            $customer = $this->customerModel->find($id);
+            $organizationId = $this->currentOrganizationId();
+            $customer = $this->customerModel
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $organizationId)
+                ->groupEnd()
+                ->find($id);
 
             if (!$customer) {
                 return $this->apiFail('Pelanggan tidak ditemukan.', 404);
@@ -108,13 +136,21 @@ class HomesController extends ApiController
 
             $code = trim($data['code']);
 
-            if ($this->customerModel->where('code', $code)->first()) {
+            $organizationId = $this->currentOrganizationId();
+            if ($this->customerModel
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $organizationId)
+                ->groupEnd()
+                ->where('code', $code)
+                ->first()) {
                 return $this->apiFail('Kode pelanggan sudah digunakan.', 409);
             }
 
             $userId = (int) auth()->id();
 
             $id = $this->customerModel->insert([
+                'organization_id' => $organizationId,
                 'code' => $code,
                 'name' => trim($data['name']),
                 'customer_type' => trim($data['customer_type']),
@@ -137,7 +173,7 @@ class HomesController extends ApiController
             }
 
             return $this->apiOk(
-                $this->customerModel->find($id),
+                $this->customerModel->where('organization_id', $organizationId)->find($id),
                 'Pelanggan berhasil ditambahkan.',
                 201
             );
@@ -156,7 +192,8 @@ class HomesController extends ApiController
                 return $this->apiFail('ID pelanggan tidak valid.', 400);
             }
 
-            if (!$this->customerModel->find($id)) {
+            $organizationId = $this->currentOrganizationId();
+            if (!$this->customerModel->where('organization_id', $organizationId)->find($id)) {
                 return $this->apiFail('Pelanggan tidak ditemukan.', 404);
             }
 
@@ -252,7 +289,8 @@ class HomesController extends ApiController
                 return $this->apiFail('ID pelanggan tidak valid.', 400);
             }
 
-            if (!$this->customerModel->find($id)) {
+            $organizationId = $this->currentOrganizationId();
+            if (!$this->customerModel->where('organization_id', $organizationId)->find($id)) {
                 return $this->apiFail('Pelanggan tidak ditemukan.', 404);
             }
 
