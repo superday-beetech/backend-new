@@ -635,11 +635,15 @@ class ReturnsService
                     ON sr.id = sri.sales_return_id
                  WHERE sri.delivery_item_id = ?
                    AND sr.status = ?
-                   AND sr.id != ?',
+                   AND sr.id != ?
+                   AND sr.organization_id = ?
+                   AND sr.organization_unit_id = ?',
                     [
                         $deliveryItemId,
                         'posted',
                         $returnId,
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -858,10 +862,14 @@ class ReturnsService
              FROM goods_receipt_items
              WHERE id = ?
                AND goods_receipt_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
                 [
                     $receiptItemId,
                     $receiptId,
+                    $this->currentTenant()['organization_id'],
+                    $this->currentTenant()['organization_unit_id'],
                 ]
             )->getRowArray();
 
@@ -877,10 +885,14 @@ class ReturnsService
              FROM product_batches
              WHERE id = ?
                AND goods_receipt_item_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
                 [
                     $batchId,
                     $receiptItemId,
+                    $this->currentTenant()['organization_id'],
+                    $this->currentTenant()['organization_unit_id'],
                 ]
             )->getRowArray();
 
@@ -1108,8 +1120,11 @@ class ReturnsService
             ->join('suppliers s', 's.id = pr.supplier_id', 'left')
             ->join(
                 'goods_receipts gr',
-                'gr.id = pr.goods_receipt_id',
-                'left'
+                'gr.id = pr.goods_receipt_id'
+                    . ' AND gr.organization_id = pr.organization_id'
+                    . ' AND gr.organization_unit_id = pr.organization_unit_id',
+                'left',
+                false
             )
             ->orderBy('pr.id', 'DESC')
             ->get()
@@ -1136,8 +1151,11 @@ class ReturnsService
             ->join('suppliers s', 's.id = pr.supplier_id', 'left')
             ->join(
                 'goods_receipts gr',
-                'gr.id = pr.goods_receipt_id',
-                'left'
+                'gr.id = pr.goods_receipt_id'
+                    . ' AND gr.organization_id = pr.organization_id'
+                    . ' AND gr.organization_unit_id = pr.organization_unit_id',
+                'left',
+                false
             )
             ->where('pr.id', $returnId)
             ->where('pr.organization_id', $tenant['organization_id'])
