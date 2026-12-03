@@ -242,7 +242,11 @@ class OrganizationContextController extends ApiController
         }
 
         try {
-            $this->contextService->clearContext();
+            // Bearer context is request-scoped; there is no server-side
+            // organization selection to clear for token clients.
+            if (service('authResolver')->getAuthenticationMethod() === 'session') {
+                $this->contextService->clearContext();
+            }
 
             return $this->apiOk(
                 null,
