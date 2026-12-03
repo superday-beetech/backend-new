@@ -33,6 +33,7 @@ declare(strict_types=1);
 namespace App\Filters;
 
 use App\Enum\ApiErrorCode;
+use App\Libraries\Api\ProblemDetails;
 use CodeIgniter\Events\Events;
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\IncomingRequest;
@@ -401,34 +402,16 @@ final class RbacFilter implements FilterInterface
             ->setHeader('Cache-Control', 'no-store');
 
         if ($this->wantsJson($request, $cfg)) {
-            /* $body = ['status' => false, 'message' => $message];
-
-            // Detail hanya di non-production untuk memudahkan debugging.
-            if (ENVIRONMENT !== 'production') {
-                $body['reason']              = $reason;
-                $body['required_permission'] = $permission;
-            }
-
-            return $response->setJSON($body); */
-
             $code = ApiErrorCode::fromHttpStatus($status);
 
-            $body = [
-                'type'   => $code->typeUri(),
-                'title'  => $code->defaultTitle(),
-                'status' => $status,
-                'detail' => $message,
-            ];
-
-            // Detail hanya di non-production untuk memudahkan debugging.
-            if (ENVIRONMENT !== 'production') {
-                $body['reason']              = $reason;
-                $body['required_permission'] = $permission;
-            }
-
-            return $response
-                ->setContentType('application/problem+json')
-                ->setJSON($body);
+            // Detail internal (reason/permission) hanya dicatat di audit log.
+            return ProblemDetails::respond(
+                $response,
+                $request,
+                $code,
+                $status,
+                $message,
+            );
         }
 
         return $response->setContentType('text/plain')->setBody($message);
