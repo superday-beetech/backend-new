@@ -613,13 +613,22 @@ class ReturnsService
                 // Lock ini juga membantu mencegah retur bersamaan
                 // melebihi jumlah barang yang pernah dikirim.
                 $deliveryItem = $this->db->query(
-                    'SELECT * FROM delivery_items
-                 WHERE id = ?
-                   AND delivery_id = ?
+                    'SELECT di.*
+                 FROM delivery_items di
+                 INNER JOIN deliveries d
+                    ON d.id = di.delivery_id
+                 WHERE di.id = ?
+                   AND di.delivery_id = ?
+                   AND d.organization_id = ?
+                   AND d.organization_unit_id = ?
+                   AND d.status = ?
                  FOR UPDATE',
                     [
                         $deliveryItemId,
                         (int) $return['delivery_id'],
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
+                        'posted',
                     ]
                 )->getRowArray();
 
@@ -952,6 +961,8 @@ class ReturnsService
         int $deliveryId,
         array $items
     ): array {
+        $tenant = $this->currentTenant();
+
         if ($deliveryId <= 0 || empty($items)) {
             throw new RuntimeException(
                 'Detail retur penjualan wajib diisi.'
@@ -1022,12 +1033,23 @@ class ReturnsService
 
             // Lock and validate delivery item
             $deliveryItem = $this->db->query(
-                'SELECT *
-             FROM delivery_items
-             WHERE id = ?
-               AND delivery_id = ?
-             FOR UPDATE',
-                [$deliveryItemId, $deliveryId]
+                'SELECT di.*
+                 FROM delivery_items di
+                 INNER JOIN deliveries d
+                    ON d.id = di.delivery_id
+                 WHERE di.id = ?
+                   AND di.delivery_id = ?
+                   AND d.organization_id = ?
+                   AND d.organization_unit_id = ?
+                   AND d.status = ?
+                 FOR UPDATE',
+                [
+                    $deliveryItemId,
+                    $deliveryId,
+                    $tenant['organization_id'],
+                    $tenant['organization_unit_id'],
+                    'posted',
+                ]
             )->getRowArray();
 
             if (!$deliveryItem) {
