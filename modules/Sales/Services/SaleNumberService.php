@@ -15,13 +15,13 @@ use Throwable;
 
 final class SaleNumberService
 {
-    private const MAX_ALLOCATION_ATTEMPTS = 1000;
+    private const MAX_ALLOCATION_ATTEMPTS = 20;
     private const MAX_RESERVE_ATTEMPTS = 3;
 
     // Maks. teoritis: prefix 10 + unit 20 + tanggal 8 + urut 6 + 3 tanda hubung = 47.
     private const MAX_NUMBER_LENGTH = 50;
 
-    private readonly DocumentNumberService $documentNumberService;
+    /* private readonly DocumentNumberService $documentNumberService;
 
     public function __construct(
         private readonly BaseConnection $db,
@@ -33,6 +33,31 @@ final class SaleNumberService
         }
 
         $this->documentNumberService = new DocumentNumberService($db);
+    } */
+    private readonly DocumentNumberService $documentNumberService;
+    private readonly \Closure $clock;
+
+    public function __construct(
+        private readonly BaseConnection $db,
+        private readonly ?string $isolationLevel = null,
+        private readonly int $maxActiveReservations = 20,
+        ?\Closure $clock = null
+    ) {
+        if (!in_array($isolationLevel, [null, 'READ COMMITTED', 'REPEATABLE READ'], true)) {
+            throw new InvalidArgumentException(
+                'Isolation level tidak valid (null, READ COMMITTED, atau REPEATABLE READ).'
+            );
+        }
+
+        $this->clock = $clock
+            ?? static fn (): \DateTimeImmutable => new \DateTimeImmutable('now');
+
+        $this->documentNumberService = new DocumentNumberService($db, $this->clock);
+    }
+
+    private function nowString(): string
+    {
+        return ($this->clock)()->format('Y-m-d H:i:s');
     }
 
     // =========================================================
@@ -108,6 +133,12 @@ final class SaleNumberService
         int $organizationUnitId,
         string $unitCode
     ): array {
+        if ($this->db->transDepth > 0) {
+            throw new RuntimeException(
+                'reserve() tidak boleh dipanggil di dalam transaksi database yang sedang aktif.'
+            );
+        }
+
         $this->begin();
 
         try {
@@ -366,7 +397,7 @@ final class SaleNumberService
     public function abandon(
         string $reservationKey,
         int $userId
-    ): void {
+    ): bool {
         $reservationKey = trim($reservationKey);
 
         $this->validateReservationKey($reservationKey);
@@ -381,27 +412,47 @@ final class SaleNumberService
             ->where('status', 'reserved')
             ->update([
                 'status'     => 'abandoned',
-                'updated_at' => date('Y-m-d H:i:s'),
+                 'updated_at' => $this->nowString(),
             ]);
+
+        return $this->db->affectedRows() === 1;
     }
 
     /**
      * Batalkan reservasi yang menggantung lebih lama dari batas jam.
      * Nomor tetap tidak dipakai ulang. Dipanggil dari job terjadwal.
      */
+    /*  public function abandonStale(int $olderThanHours): int
+     {
+         $cutoff = date(
+             'Y-m-d H:i:s',
+             time() - max(1, $olderThanHours) * 3600
+         );
+
+         $this->db->query(
+             "UPDATE sales_number_reservations
+              SET status = 'abandoned', updated_at = ?
+              WHERE status = 'reserved'
+                AND created_at < ?",
+             [date('Y-m-d H:i:s'), $cutoff]
+         );
+
+         return (int) $this->db->affectedRows();
+     } */
+
     public function abandonStale(int $olderThanHours): int
     {
-        $cutoff = date(
-            'Y-m-d H:i:s',
-            time() - max(1, $olderThanHours) * 3600
-        );
+        $hours = max(1, $olderThanHours);
+        $now = ($this->clock)();
+
+        $cutoff = $now->modify("-{$hours} hours")->format('Y-m-d H:i:s');
 
         $this->db->query(
             "UPDATE sales_number_reservations
              SET status = 'abandoned', updated_at = ?
              WHERE status = 'reserved'
                AND created_at < ?",
-            [date('Y-m-d H:i:s'), $cutoff]
+            [$now->format('Y-m-d H:i:s'), $cutoff]
         );
 
         return (int) $this->db->affectedRows();
@@ -438,9 +489,21 @@ final class SaleNumberService
                 );
             }
 
+            /*  if (!$this->numberExists($organizationId, $number)) {
+                 return $number;
+             } */
+
             if (!$this->numberExists($organizationId, $number)) {
+                if ($attempt > 0) {
+                    log_message(
+                        'warning',
+                        "sale_number.counter_skipped attempts={$attempt} org={$organizationId} unit={$organizationUnitId}"
+                    );
+                }
+
                 return $number;
             }
+
         }
 
         throw new RuntimeException(
