@@ -169,7 +169,14 @@ class FinanceService
         $this->db->transBegin();
 
         try {
-            $customer = $this->db->table('customers')->where('id', $customerId)->get()->getRowArray();
+            $customer = $this->db->table('customers')
+                ->where('id', $customerId)
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $tenant['organization_id'])
+                ->groupEnd()
+                ->get()
+                ->getRowArray();
             if (!$customer) {
                 throw new RuntimeException('Pelanggan tidak ditemukan.');
             }
