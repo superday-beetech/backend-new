@@ -38,5 +38,8 @@ jobs:
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
 
+      - name: Prepare writable directories
+        run: mkdir -p writable/cache writable/logs writable/session && chmod -R 777 writable
+
       - name: Run PHPUnit
         run: vendor/bin/phpunit --no-coverage --bootstrap vendor/codeigniter4/framework/system/Test/bootstrap.php tests
