@@ -14,6 +14,8 @@ class SalesReturnModel extends MasterModel
     protected $useTimestamps    = true;
 
     protected $allowedFields = [
+        'organization_id',
+        'organization_unit_id',
         'return_number',
         'customer_id',
         'sale_id',
