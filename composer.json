@@ -32,7 +32,8 @@
             "Modules\\": "modules/"
         },
         "exclude-from-classmap": [
-            "**/Database/Migrations/**"
+            "**/Database/Migrations/**",
+            "**/*Lama.php"
         ]
     },
     "autoload-dev": {
