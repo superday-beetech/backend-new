@@ -525,6 +525,11 @@ class ReportApiController extends ApiController
             ->setBody($content);
     }
 
+    private function errorResponse(string $message, int $status): ResponseInterface
+    {
+        return $this->apiFail($message, $status);
+    }
+
     private function handleError(string $context, Throwable $e)
     {
         log_message('error', '[Pharmacy Report] {context}: {message}', [
