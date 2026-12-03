@@ -45,6 +45,8 @@ class Cors extends BaseConfig
             'Content-Type',
             'Accept',
             'Authorization',
+            'X-Organization-Id',
+            'X-Organization-Unit-Id',
             'X-Request-ID',
             'X-Requested-With',
             'X-CSRF-TOKEN',
