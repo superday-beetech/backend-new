@@ -165,19 +165,27 @@ class ApiController extends ResourceController
         array $extensions = [],
         ?int $statusOverride = null
     ): ResponseInterface {
-        // Kompatibilitas pemanggilan lama: apiFail('Pesan', 400, ['errors' => ...]).
+        $instance = null;
+
+        // Kompatibilitas pemanggilan lama: apiFail('Pesan', 400, '/resource').
         if (is_int($detail)) {
             $legacyMessage = (string) $code;
             $statusOverride = $detail;
             if (is_array($instanceOrStatus)) {
                 $extensions = $instanceOrStatus;
+            } elseif (is_string($instanceOrStatus)) {
+                $instance = $instanceOrStatus;
             }
             $code = ApiErrorCode::fromHttpStatus($statusOverride);
             $detail = $legacyMessage;
-        } elseif (is_int($instanceOrStatus)) {
-            $statusOverride ??= $instanceOrStatus;
-        } elseif (is_array($instanceOrStatus)) {
-            $extensions = $instanceOrStatus;
+        } else {
+            if (is_int($instanceOrStatus)) {
+                $statusOverride ??= $instanceOrStatus;
+            } elseif (is_array($instanceOrStatus)) {
+                $extensions = $instanceOrStatus;
+            } elseif (is_string($instanceOrStatus)) {
+                $instance = $instanceOrStatus;
+            }
         }
 
         $status = $statusOverride
@@ -188,6 +196,7 @@ class ApiController extends ResourceController
         $errors = isset($extensions['errors']) && is_array($extensions['errors'])
             ? $extensions['errors']
             : [];
+        unset($extensions['errors']);
 
         return ProblemDetails::respond(
             $this->response,
@@ -196,6 +205,9 @@ class ApiController extends ResourceController
             $status,
             (string) ($detail ?? ''),
             $errors,
+            [],
+            $extensions,
+            $instance,
         );
     }
 
