@@ -8,6 +8,7 @@ use Config\Database;
 use InvalidArgumentException;
 use Modules\Core\Config\DatabaseConnect;
 use Modules\Core\Services\OrganizationContextService;
+use RuntimeException;
 
 class ReportService
 {
