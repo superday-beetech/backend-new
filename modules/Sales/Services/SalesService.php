@@ -1615,7 +1615,12 @@ class SalesService
 
         $builder = $this->db->table('sales s')
             ->select('s.*, c.name AS customer_name')
-            ->join('customers c', 'c.id = s.customer_id', 'left');
+            ->join(
+                'customers c',
+                'c.id = s.customer_id AND (c.organization_id IS NULL OR c.organization_id = s.organization_id)',
+                'left',
+                false
+            );
 
         $search = trim((string) ($filters['search'] ?? ''));
 
@@ -1693,7 +1698,12 @@ class SalesService
 
         $sale = $this->db->table('sales s')
             ->select('s.*, c.name AS customer_name')
-            ->join('customers c', 'c.id = s.customer_id', 'left')
+            ->join(
+                'customers c',
+                'c.id = s.customer_id AND (c.organization_id IS NULL OR c.organization_id = s.organization_id)',
+                'left',
+                false
+            )
             ->where('s.id', $saleId)
             ->where('s.organization_id', $branch['organization_id'])
             ->whereIn('s.organization_unit_id', $allowedUnits)
