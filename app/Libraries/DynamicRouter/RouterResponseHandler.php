@@ -104,20 +104,13 @@ class RouterResponseHandler
         }
 
         if ($isApi) {
-            $payload = [
-                'status'  => $status,
-                'error'   => true,
-                'code'    => $code,
-                'message' => $message,
-            ];
-
-            if ($includeCsrf) {
-                $payload['csrf_token'] = csrf_hash();
-            }
-
-            return $this->response
-                ->setStatusCode($status)
-                ->setJSON($payload);
+            return ProblemDetails::respond(
+                $this->response,
+                service('request'),
+                $code,
+                $status,
+                $message,
+            );
         }
 
         /*
