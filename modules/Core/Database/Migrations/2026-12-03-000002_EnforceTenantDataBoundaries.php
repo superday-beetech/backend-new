@@ -39,7 +39,6 @@ final class EnforceTenantDataBoundaries extends Migration
         'stock_opnames',
         'supplier_payments',
         'prescriptions',
-        'product_recalls',
     ];
 
     private const ORGANIZATION_SCOPED_TABLES = [
@@ -48,6 +47,7 @@ final class EnforceTenantDataBoundaries extends Migration
         'doctors',
         'product_prices',
         'print_templates',
+        'product_recalls',
     ];
 
     public function up(): void
@@ -108,6 +108,12 @@ final class EnforceTenantDataBoundaries extends Migration
         }
 
         // customers.organization_id remains nullable: NULL means shared/global.
+        // Inactive memberships must never remain the user's default context.
+        $this->db->query(
+            "UPDATE core_organization_memberships
+             SET is_default = 0
+             WHERE status <> 'active' AND is_default = 1"
+        );
         $this->enforceSingleDefaultMembership();
     }
 
