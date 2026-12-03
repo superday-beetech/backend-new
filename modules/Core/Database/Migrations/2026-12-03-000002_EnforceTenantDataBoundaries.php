@@ -115,6 +115,7 @@ final class EnforceTenantDataBoundaries extends Migration
              WHERE status <> 'active' AND is_default = 1"
         );
         $this->enforceSingleDefaultMembership();
+        $this->enforceSingleDefaultUnitPerMembership();
     }
 
     private function assertCoreTenantExists(): void
@@ -270,6 +271,56 @@ final class EnforceTenantDataBoundaries extends Migration
             $this->db->query(
                 'ALTER TABLE core_organization_memberships
                  ADD UNIQUE KEY uq_core_membership_single_default (default_user_id)'
+            );
+        }
+    }
+
+    private function enforceSingleDefaultUnitPerMembership(): void
+    {
+        $duplicate = $this->db->query(
+            'SELECT membership_id
+             FROM core_organization_membership_units
+             WHERE is_default = 1
+             GROUP BY membership_id
+             HAVING COUNT(*) > 1
+             LIMIT 1'
+        )->getRowArray();
+
+        if ($duplicate !== null) {
+            throw new RuntimeException(
+                'Membership unit migration aborted: a membership has more than one default unit.'
+            );
+        }
+
+        if (! $this->fieldExists(
+            'core_organization_membership_units',
+            'default_membership_id'
+        )) {
+            $this->db->query(
+                'ALTER TABLE core_organization_membership_units
+                 ADD COLUMN default_membership_id BIGINT UNSIGNED
+                 GENERATED ALWAYS AS (
+                    IF(is_default = 1, membership_id, NULL)
+                 ) VIRTUAL'
+            );
+        }
+
+        $index = $this->db->query(
+            'SELECT COUNT(*) AS total
+             FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE()
+               AND TABLE_NAME = ?
+               AND INDEX_NAME = ?',
+            [
+                'core_organization_membership_units',
+                'uq_membership_single_default',
+            ]
+        )->getRowArray();
+
+        if ((int) ($index['total'] ?? 0) === 0) {
+            $this->db->query(
+                'ALTER TABLE core_organization_membership_units
+                 ADD UNIQUE KEY uq_membership_single_default (default_membership_id)'
             );
         }
     }
