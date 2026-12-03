@@ -149,4 +149,5 @@ final class OrganizationContextFilter implements FilterInterface
             $status,
             $message,
         );
+    }
 }
