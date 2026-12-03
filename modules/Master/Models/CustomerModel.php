@@ -11,6 +11,7 @@ class CustomerModel extends MasterModel
     protected $table = 'customers';
 
     protected $allowedFields = [
+        'organization_id',
         'code',
         'name',
         'customer_type',
