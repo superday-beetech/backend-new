@@ -6,6 +6,7 @@ namespace Modules\Return\Services;
 
 use Config\Database;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 use Throwable;
 
@@ -13,12 +14,37 @@ class ReturnsService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     /**
@@ -39,6 +65,7 @@ class ReturnsService
         array $data,
         int $userId
     ): int {
+        $tenant = $this->currentTenant();
         $this->validateHeader($data, [
             'return_number',
             'goods_receipt_id',
@@ -54,9 +81,9 @@ class ReturnsService
             // 1. Kunci dan validasi penerimaan.
             $receipt = $this->db->query(
                 'SELECT * FROM goods_receipts
-             WHERE id = ?
+             WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
              FOR UPDATE',
-                [$receiptId]
+                [$receiptId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$receipt || $receipt['status'] !== 'posted') {
@@ -68,9 +95,9 @@ class ReturnsService
             // 2. Kunci PO asal.
             $purchaseOrder = $this->db->query(
                 'SELECT * FROM purchase_orders
-             WHERE id = ?
+             WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
              FOR UPDATE',
-                [(int) $receipt['purchase_order_id']]
+                [(int) $receipt['purchase_order_id'], $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$purchaseOrder) {
@@ -121,10 +148,14 @@ class ReturnsService
                     ON gri.id = pb.goods_receipt_item_id
                  WHERE pb.id = ?
                    AND gri.goods_receipt_id = ?
+                   AND pb.organization_id = ?
+                   AND pb.organization_unit_id = ?
                  FOR UPDATE',
                     [
                         $batchId,
                         $receiptId,
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -140,10 +171,14 @@ class ReturnsService
                  INNER JOIN purchase_returns pr
                     ON pr.id = pri.purchase_return_id
                  WHERE pri.batch_id = ?
-                   AND pr.status = ?',
+                   AND pr.status = ?
+                   AND pr.organization_id = ?
+                   AND pr.organization_unit_id = ?',
                     [
                         $batchId,
                         'posted',
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -167,6 +202,8 @@ class ReturnsService
 
             // 7. Simpan header.
             $this->db->table('purchase_returns')->insert([
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'return_number' => $data['return_number'],
                 'supplier_id' => $supplierId,
                 'goods_receipt_id' => $receiptId,
@@ -213,15 +250,16 @@ class ReturnsService
         int $returnId,
         int $userId
     ): array {
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
             // 1. Kunci dokumen retur.
             $return = $this->db->query(
                 'SELECT * FROM purchase_returns
-             WHERE id = ?
+             WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
              FOR UPDATE',
-                [$returnId]
+                [$returnId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$return || $return['status'] !== 'draft') {
@@ -233,9 +271,9 @@ class ReturnsService
             // 2. Kunci dokumen penerimaan asal.
             $receipt = $this->db->query(
                 'SELECT * FROM goods_receipts
-             WHERE id = ?
+             WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
              FOR UPDATE',
-                [(int) $return['goods_receipt_id']]
+                [(int) $return['goods_receipt_id'], $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$receipt || $receipt['status'] !== 'posted') {
@@ -275,10 +313,14 @@ class ReturnsService
                     'SELECT * FROM goods_receipt_items
                  WHERE id = ?
                    AND goods_receipt_id = ?
+                   AND organization_id = ?
+                   AND organization_unit_id = ?
                  FOR UPDATE',
                     [
                         $receiptItemId,
                         (int) $receipt['id'],
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -293,10 +335,14 @@ class ReturnsService
                     'SELECT * FROM product_batches
                  WHERE id = ?
                    AND goods_receipt_item_id = ?
+                   AND organization_id = ?
+                   AND organization_unit_id = ?
                  FOR UPDATE',
                     [
                         $batchId,
                         $receiptItemId,
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -320,11 +366,15 @@ class ReturnsService
                     ON pr.id = pri.purchase_return_id
                  WHERE pri.batch_id = ?
                    AND pr.status = ?
-                   AND pr.id != ?',
+                   AND pr.id != ?
+                   AND pr.organization_id = ?
+                   AND pr.organization_unit_id = ?',
                     [
                         $batchId,
                         'posted',
                         $returnId,
+                        $tenant['organization_id'],
+                        $tenant['organization_unit_id'],
                     ]
                 )->getRowArray();
 
@@ -354,6 +404,8 @@ class ReturnsService
 
                 $this->db->table('product_batches')
                     ->where('id', $batchId)
+                    ->where('organization_id', $tenant['organization_id'])
+                    ->where('organization_unit_id', $tenant['organization_unit_id'])
                     ->where('quantity_remaining >=', $quantity)
                     ->update([
                         'quantity_remaining' => $newBalance,
@@ -386,6 +438,8 @@ class ReturnsService
             // 10. Posting dokumen retur.
             $this->db->table('purchase_returns')
                 ->where('id', $returnId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->update([
                     'status' => 'posted',
                     'updated_by' => $userId,
@@ -424,6 +478,7 @@ class ReturnsService
         array $data,
         int $userId
     ): int {
+        $tenant = $this->currentTenant();
         $this->validateHeader($data, [
             'return_number',
             'delivery_id',
@@ -437,8 +492,10 @@ class ReturnsService
             $deliveryId = (int) $data['delivery_id'];
 
             $delivery = $this->db->query(
-                'SELECT * FROM deliveries WHERE id = ? FOR UPDATE',
-                [$deliveryId]
+                'SELECT * FROM deliveries
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$deliveryId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$delivery || $delivery['status'] !== 'posted') {
@@ -449,6 +506,8 @@ class ReturnsService
 
             $order = $this->db->table('distribution_orders')
                 ->where('id', (int) $delivery['distribution_order_id'])
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->get()
                 ->getRowArray();
 
@@ -464,6 +523,8 @@ class ReturnsService
             $totalAmount = array_sum(array_column($items, 'subtotal'));
 
             $this->db->table('sales_returns')->insert([
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'return_number' => $data['return_number'],
                 'customer_id' => (int) $order['customer_id'],
                 'delivery_id' => $deliveryId,
@@ -503,12 +564,15 @@ class ReturnsService
         int $returnId,
         int $userId
     ): array {
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
             $return = $this->db->query(
-                'SELECT * FROM sales_returns WHERE id = ? FOR UPDATE',
-                [$returnId]
+                'SELECT * FROM sales_returns
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$returnId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$return || $return['status'] !== 'draft') {
@@ -594,9 +658,9 @@ class ReturnsService
                 // 3. Validasi batch asal.
                 $batch = $this->db->query(
                     'SELECT * FROM product_batches
-                 WHERE id = ?
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
                  FOR UPDATE',
-                    [$batchId]
+                    [$batchId, $tenant['organization_id'], $tenant['organization_unit_id']]
                 )->getRowArray();
 
                 if (
@@ -630,6 +694,8 @@ class ReturnsService
 
                     $this->db->table('product_batches')
                         ->where('id', $batchId)
+                        ->where('organization_id', $tenant['organization_id'])
+                        ->where('organization_unit_id', $tenant['organization_unit_id'])
                         ->update([
                             'quantity_remaining' => $newBalance,
                         ]);
@@ -655,6 +721,8 @@ class ReturnsService
             // 5. Posting dokumen retur.
             $this->db->table('sales_returns')
                 ->where('id', $returnId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->update([
                     'status' => 'posted',
                     'updated_by' => $userId,
@@ -680,7 +748,10 @@ class ReturnsService
      */
     public function getSalesReturns(): array
     {
-        $builder = $this->db->table('sales_returns sr');
+        $tenant = $this->currentTenant();
+        $builder = $this->db->table('sales_returns sr')
+            ->where('sr.organization_id', $tenant['organization_id'])
+            ->where('sr.organization_unit_id', $tenant['organization_unit_id']);
 
         $rows = $builder
             ->select([
@@ -711,9 +782,12 @@ class ReturnsService
      */
     public function getSalesReturnDetail(int $returnId): array
     {
+        $tenant = $this->currentTenant();
         $return = $this->db
             ->table('sales_returns')
             ->where('id', $returnId)
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
             ->get()
             ->getRowArray();
 
@@ -1011,6 +1085,7 @@ class ReturnsService
      */
     public function getPurchaseReturns(): array
     {
+        $tenant = $this->currentTenant();
         return $this->db
             ->table('purchase_returns pr')
             ->select([
@@ -1028,6 +1103,8 @@ class ReturnsService
                 'pr.created_at',
                 'pr.updated_at',
             ])
+            ->where('pr.organization_id', $tenant['organization_id'])
+            ->where('pr.organization_unit_id', $tenant['organization_unit_id'])
             ->join('suppliers s', 's.id = pr.supplier_id', 'left')
             ->join(
                 'goods_receipts gr',
@@ -1048,6 +1125,7 @@ class ReturnsService
             throw new RuntimeException('Purchase Return ID tidak valid.');
         }
 
+        $tenant = $this->currentTenant();
         $return = $this->db
             ->table('purchase_returns pr')
             ->select([
@@ -1062,6 +1140,8 @@ class ReturnsService
                 'left'
             )
             ->where('pr.id', $returnId)
+            ->where('pr.organization_id', $tenant['organization_id'])
+            ->where('pr.organization_unit_id', $tenant['organization_unit_id'])
             ->get()
             ->getRowArray();
 
@@ -1103,7 +1183,10 @@ class ReturnsService
 
     private function insertStockMovement(array $data): void
     {
+        $tenant = $this->currentTenant();
         $this->db->table('stock_movements')->insert([
+            'organization_id' => $tenant['organization_id'],
+            'organization_unit_id' => $tenant['organization_unit_id'],
             'product_id' => $data['product_id'],
             'batch_id' => $data['batch_id'],
             'movement_date' => $data['movement_date'],
