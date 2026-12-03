@@ -6,6 +6,7 @@ namespace Modules\Master\Services;
 
 use Config\Database;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 use Throwable;
 
@@ -13,12 +14,33 @@ class ProductRecallService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?int $organizationId = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentOrganizationId(): int
+    {
+        if ($this->organizationId !== null) {
+            return $this->organizationId;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        if ($organizationId < 1) {
+            throw new RuntimeException('Konteks organisasi aktif wajib dipilih.');
+        }
+
+        return $this->organizationId = $organizationId;
     }
 
     /**
@@ -31,6 +53,7 @@ class ProductRecallService
         int $page = 1,
         int $perPage = 10
     ): array {
+        $this->currentOrganizationId();
         $page = max(1, $page);
         $perPage = min(100, max(1, $perPage));
 
@@ -87,8 +110,10 @@ class ProductRecallService
             throw new RuntimeException('Recall ID tidak valid.');
         }
 
+        $organizationId = $this->currentOrganizationId();
         $recall = $this->db->table('product_recalls')
             ->where('id', $recallId)
+            ->where('organization_id', $organizationId)
             ->get()
             ->getRowArray();
 
@@ -124,7 +149,7 @@ class ProductRecallService
                 'p.name AS product_name',
                 'p.sku',
             ])
-            ->join('product_batches pb', 'pb.id = prb.batch_id')
+            ->join('product_batches pb', 'pb.id = prb.batch_id AND pb.organization_id = ' . $organizationId, 'inner', false)
             ->join('products p', 'p.id = pb.product_id')
             ->where('prb.recall_id', $recallId)
             ->orderBy('pb.product_id', 'ASC')
@@ -208,11 +233,13 @@ class ProductRecallService
             );
         }
 
+        $organizationId = $this->currentOrganizationId();
         $this->db->transBegin();
 
         try {
             // Validasi nomor recall.
             $exists = $this->db->table('product_recalls')
+                ->where('organization_id', $organizationId)
                 ->where('recall_number', $recallNumber)
                 ->countAllResults();
 
@@ -250,10 +277,11 @@ class ProductRecallService
             $batchRows = $this->db->query(
                 'SELECT id, product_id, status
                  FROM product_batches
-                 WHERE ' . implode(' OR ', $where) . '
+                 WHERE organization_id = ?
+                   AND (' . implode(' OR ', $where) . ')
                  ORDER BY id ASC
                  FOR UPDATE',
-                $binds
+                array_merge([$organizationId], $binds)
             )->getResultArray();
 
             $foundBatchIds = [];
@@ -346,6 +374,7 @@ class ProductRecallService
 
             // Simpan header recall.
             $this->db->table('product_recalls')->insert([
+                'organization_id' => $organizationId,
                 'recall_number' => $recallNumber,
                 'severity' => $severity !== '' ? $severity : 'medium',
                 'reason' => $reason,
@@ -417,6 +446,7 @@ class ProductRecallService
             );
         }
 
+        $organizationId = $this->currentOrganizationId();
         $this->db->transBegin();
 
         try {
@@ -424,10 +454,10 @@ class ProductRecallService
             $recall = $this->db->query(
                 'SELECT id, recall_number, status
                  FROM product_recalls
-                 WHERE id = ?
+                 WHERE id = ? AND organization_id = ?
                  LIMIT 1
                  FOR UPDATE',
-                [$recallId]
+                [$recallId, $organizationId]
             )->getRowArray();
 
             if (!$recall) {
@@ -454,10 +484,11 @@ class ProductRecallService
                  FROM product_recall_batches prb
                  INNER JOIN product_batches pb
                     ON pb.id = prb.batch_id
+                   AND pb.organization_id = ?
                  WHERE prb.recall_id = ?
                  ORDER BY prb.batch_id ASC
                  FOR UPDATE",
-                [$recallId]
+                [$organizationId, $recallId]
             )->getResultArray();
 
             $batchIds = array_values(array_unique(array_map(
@@ -528,6 +559,7 @@ class ProductRecallService
 
                 $updated = $this->db->table('product_batches')
                     ->where('id', $batchId)
+                    ->where('organization_id', $organizationId)
                     ->where('status', $item['batch_status'])
                     ->update([
                         'status_before_recall' => $item['batch_status'],
@@ -564,6 +596,7 @@ class ProductRecallService
 
             $this->db->table('product_recalls')
                 ->where('id', $recallId)
+                ->where('organization_id', $organizationId)
                 ->update([
                     'updated_by' => $userId,
                     'updated_at' => $now,
@@ -599,16 +632,17 @@ class ProductRecallService
             );
         }
 
+        $organizationId = $this->currentOrganizationId();
         $this->db->transBegin();
 
         try {
             $recall = $this->db->query(
                 'SELECT id, status
                  FROM product_recalls
-                 WHERE id = ?
+                 WHERE id = ? AND organization_id = ?
                  LIMIT 1
                  FOR UPDATE',
-                [$recallId]
+                [$recallId, $organizationId]
             )->getRowArray();
 
             if (!$recall) {
@@ -646,6 +680,7 @@ class ProductRecallService
 
             $this->db->table('product_recalls')
                 ->where('id', $recallId)
+                ->where('organization_id', $organizationId)
                 ->where('status', 'open')
                 ->update([
                     'status' => 'closed',
@@ -685,6 +720,7 @@ class ProductRecallService
         $builder,
         array $filters
     ): void {
+        $builder->where('pr.organization_id', $this->currentOrganizationId());
         $search = trim((string) ($filters['search'] ?? ''));
         $status = trim((string) ($filters['status'] ?? ''));
         $severity = trim((string) ($filters['severity'] ?? ''));
