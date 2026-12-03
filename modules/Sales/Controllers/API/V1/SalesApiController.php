@@ -690,25 +690,26 @@ class SalesApiController extends ApiController
             return $this->invalidIdResponse();
         }
 
-        try {
+        /*
+         try {
             $this->salesService->cancelSale($saleId, $userId);
 
-            return $this->saleResponse(
-                'cancel',
-                $saleId,
-                $userId,
-                'Transaksi berhasil dibatalkan.'
-            );
-        } catch (Throwable $e) {
-            return $this->failFromException(
-                'cancel',
-                $e,
-                'Terjadi kesalahan saat membatalkan penjualan.',
-                ['sale_id' => $saleId]
-            );
-        }
+             return $this->saleResponse(
+                 'cancel',
+                 $saleId,
+                 $userId,
+                 'Transaksi berhasil dibatalkan.'
+             );
+         } catch (Throwable $e) {
+             return $this->failFromException(
+                 'cancel',
+                 $e,
+                 'Terjadi kesalahan saat membatalkan penjualan.',
+                 ['sale_id' => $saleId]
+             );
+         } */
 
-        /* $restoreHeld = filter_var(
+        $restoreHeld = filter_var(
             $this->request->getGet('restore_held') ?? '0',
             FILTER_VALIDATE_BOOLEAN
         );
@@ -740,7 +741,7 @@ class SalesApiController extends ApiController
                     'restore_held' => $restoreHeld,
                 ]
             );
-        } */
+        }
     }
 
     // =========================================================
