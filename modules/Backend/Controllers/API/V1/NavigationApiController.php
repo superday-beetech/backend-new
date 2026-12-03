@@ -367,10 +367,7 @@ class NavigationApiController extends ApiController
                 'data'    => $result,
             ]);
         } catch (InvalidArgumentException $e) {
-            return $this->response->setStatusCode(422)->setJSON([
-                'status'  => 'error',
-                'message' => $e->getMessage(),
-            ]);
+            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
             log_message('error', '[Navigation API][syncMenuSave] ' . $e->getMessage());
 
