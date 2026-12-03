@@ -255,7 +255,14 @@ class InventoryService
             pb.batch_number
         ')
             ->join('products p', 'p.id = sm.product_id')
-            ->join('product_batches pb', 'pb.id = sm.batch_id', 'left');
+            ->join(
+                'product_batches pb',
+                'pb.id = sm.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            );
 
         if (!empty($filters['product_id'])) {
             $builder->where('sm.product_id', (int) $filters['product_id']);
@@ -373,7 +380,14 @@ class InventoryService
             pb.expired_at
         ')
             ->join('products p', 'p.id = soi.product_id')
-            ->join('product_batches pb', 'pb.id = soi.batch_id', 'left')
+            ->join(
+                'product_batches pb',
+                'pb.id = soi.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            )
             ->where('soi.stock_opname_id', $id)
             ->orderBy('p.name', 'ASC')
             ->get()
