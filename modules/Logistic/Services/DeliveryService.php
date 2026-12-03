@@ -65,8 +65,11 @@ class DeliveryService
             ])
             ->join(
                 'distribution_orders o',
-                'o.id = d.distribution_order_id',
-                'left'
+                'o.id = d.distribution_order_id'
+                    . ' AND o.organization_id = d.organization_id'
+                    . ' AND o.organization_unit_id = d.organization_unit_id',
+                'left',
+                false
             );
 
         if (!empty($filters['status'])) {
@@ -98,8 +101,11 @@ class DeliveryService
             ->where('d.organization_unit_id', $tenant['organization_unit_id'])
             ->join(
                 'distribution_orders o',
-                'o.id = d.distribution_order_id',
-                'left'
+                'o.id = d.distribution_order_id'
+                    . ' AND o.organization_id = d.organization_id'
+                    . ' AND o.organization_unit_id = d.organization_unit_id',
+                'left',
+                false
             );
 
         if (!empty($filters['status'])) {
@@ -167,8 +173,11 @@ class DeliveryService
             ])
             ->join(
                 'distribution_orders o',
-                'o.id = d.distribution_order_id',
-                'left'
+                'o.id = d.distribution_order_id'
+                    . ' AND o.organization_id = d.organization_id'
+                    . ' AND o.organization_unit_id = d.organization_unit_id',
+                'left',
+                false
             )
             ->where('d.id', $id)
             ->where('d.organization_id', $tenant['organization_id'])
@@ -236,8 +245,11 @@ class DeliveryService
             )
             ->join(
                 'product_batches pb',
-                'pb.id = di.batch_id',
-                'left'
+                'pb.id = di.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
             )
             ->where('di.delivery_id', $id)
             ->orderBy('di.id', 'ASC')
