@@ -11,6 +11,8 @@ class DistributionOrderModel extends MasterModel
     protected $table = 'distribution_orders';
 
     protected $allowedFields = [
+        'organization_id',
+        'organization_unit_id',
         'order_number',
         'customer_id',
         'order_date',
