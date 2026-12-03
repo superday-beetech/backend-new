@@ -8,6 +8,7 @@ use Config\Database;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 use Throwable;
 
@@ -15,6 +16,7 @@ class DeliveryService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
@@ -23,12 +25,39 @@ class DeliveryService
         $this->db = Database::connect($this->dbGroup->con);
     }
 
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     /**
      * Mengambil daftar dokumen pengiriman.
      */
     public function getDeliveries(array $filters = []): array
     {
+        $tenant = $this->currentTenant();
         $builder = $this->db->table('deliveries d')
+            ->where('d.organization_id', $tenant['organization_id'])
+            ->where('d.organization_unit_id', $tenant['organization_unit_id'])
             ->select([
                 'd.*',
                 'o.order_number',
@@ -65,6 +94,8 @@ class DeliveryService
         $page = max(1, (int) ($filters['page'] ?? 1));
 
         $countBuilder = $this->db->table('deliveries d')
+            ->where('d.organization_id', $tenant['organization_id'])
+            ->where('d.organization_unit_id', $tenant['organization_unit_id'])
             ->join(
                 'distribution_orders o',
                 'o.id = d.distribution_order_id',
@@ -125,6 +156,7 @@ class DeliveryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $delivery = $this->db->table('deliveries d')
             ->select([
                 'd.*',
@@ -139,6 +171,8 @@ class DeliveryService
                 'left'
             )
             ->where('d.id', $id)
+            ->where('d.organization_id', $tenant['organization_id'])
+            ->where('d.organization_unit_id', $tenant['organization_unit_id'])
             ->get()
             ->getRowArray();
 
@@ -268,6 +302,7 @@ class DeliveryService
             'Tanggal pengiriman'
         );
 
+        $tenant = $this->currentTenant();
         $orderId = (int) $data['distribution_order_id'];
 
         if ($orderId <= 0) {
@@ -287,8 +322,10 @@ class DeliveryService
                 'SELECT *
              FROM distribution_orders
              WHERE id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$orderId]
+                [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$order) {
@@ -323,6 +360,8 @@ class DeliveryService
             $temporaryNumber = 'TMP-' . bin2hex(random_bytes(12));
 
             $this->db->table('deliveries')->insert([
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'delivery_number' => $temporaryNumber,
                 'distribution_order_id' => $orderId,
                 'delivery_date' => $data['delivery_date'],
@@ -354,6 +393,8 @@ class DeliveryService
 
             $this->db->table('deliveries')
                 ->where('id', $deliveryId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->update([
                     'delivery_number' => $deliveryNumber,
                     'updated_at' => $now,
@@ -388,14 +429,17 @@ class DeliveryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $now = date('Y-m-d H:i:s');
 
         $this->db->transBegin();
 
         try {
             $delivery = $this->db->query(
-                'SELECT * FROM deliveries WHERE id = ? FOR UPDATE',
-                [$deliveryId]
+                'SELECT * FROM deliveries
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$deliveryId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$delivery) {
@@ -413,8 +457,10 @@ class DeliveryService
             $orderId = (int) $delivery['distribution_order_id'];
 
             $order = $this->db->query(
-                'SELECT * FROM distribution_orders WHERE id = ? FOR UPDATE',
-                [$orderId]
+                'SELECT * FROM distribution_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$order) {
@@ -469,8 +515,10 @@ class DeliveryService
                      FROM delivery_items di
                      INNER JOIN deliveries d ON d.id = di.delivery_id
                      WHERE di.distribution_item_id = ?
-                       AND d.status = ?',
-                    [$itemId, 'posted']
+                       AND d.status = ?
+                       AND d.organization_id = ?
+                       AND d.organization_unit_id = ?',
+                    [$itemId, 'posted', $tenant['organization_id'], $tenant['organization_unit_id']]
                 )->getRowArray();
 
                 $alreadyDelivered = (float) ($deliveredRow['total'] ?? 0);
@@ -548,8 +596,10 @@ class DeliveryService
                         'SELECT * FROM product_batches
                          WHERE id = ?
                            AND product_id = ?
+                           AND organization_id = ?
+                           AND organization_unit_id = ?
                          FOR UPDATE',
-                        [$batchId, $productId]
+                        [$batchId, $productId, $tenant['organization_id'], $tenant['organization_unit_id']]
                     )->getRowArray();
 
                     if (!$batch) {
@@ -585,6 +635,8 @@ class DeliveryService
 
                     $this->db->table('product_batches')
                         ->where('id', $batchId)
+                        ->where('organization_id', $tenant['organization_id'])
+                        ->where('organization_unit_id', $tenant['organization_unit_id'])
                         ->where('quantity_remaining >=', $quantity)
                         ->update([
                             'quantity_remaining' => $newBalance,
@@ -608,6 +660,8 @@ class DeliveryService
                     ]);
 
                     $this->db->table('stock_movements')->insert([
+                        'organization_id' => $tenant['organization_id'],
+                        'organization_unit_id' => $tenant['organization_unit_id'],
                         'product_id' => $productId,
                         'batch_id' => $batchId,
                         'movement_date' => $delivery['delivery_date'],
@@ -635,6 +689,8 @@ class DeliveryService
 
             $this->db->table('deliveries')
                 ->where('id', $deliveryId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->update([
                     'status' => 'posted',
                     'updated_by' => $userId,
@@ -645,6 +701,8 @@ class DeliveryService
 
             $this->db->table('distribution_orders')
                 ->where('id', $orderId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->update([
                     'status' => $status,
                     'updated_by' => $userId,
@@ -673,14 +731,17 @@ class DeliveryService
         int $productId,
         float $quantity
     ): array {
+        $tenant = $this->currentTenant();
         $batches = $this->db->query(
             'SELECT * FROM product_batches
              WHERE product_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND status = ?
                AND quantity_remaining > 0
                AND (expired_at IS NULL OR expired_at >= ?)
              ORDER BY expired_at IS NULL ASC, expired_at ASC, id ASC',
-            [$productId, 'available', date('Y-m-d')]
+            [$productId, $tenant['organization_id'], $tenant['organization_unit_id'], 'available', date('Y-m-d')]
         )->getResultArray();
 
         $remaining = $quantity;
@@ -733,9 +794,11 @@ class DeliveryService
                 ON di.distribution_item_id = oi.id
              LEFT JOIN deliveries d
                 ON d.id = di.delivery_id
+               AND d.organization_id = ?
+               AND d.organization_unit_id = ?
              WHERE oi.distribution_order_id = ?
              GROUP BY oi.id, oi.quantity',
-            ['posted', $orderId]
+            ['posted', $tenant['organization_id'], $tenant['organization_unit_id'], $orderId]
         )->getResultArray();
 
         if (!$items) {
