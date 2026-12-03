@@ -8,6 +8,7 @@ use Config\Database;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Core\Services\OrganizationContextService;
 use RuntimeException;
 use Throwable;
 
@@ -15,12 +16,39 @@ class DistributionService
 {
     private $db;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
         $this->dbGroup = config(DatabaseConnect::class);
 
         $this->db = Database::connect($this->dbGroup->con);
+    }
+
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+
+        if ($userId < 1) {
+            throw new RuntimeException('User tidak terautentikasi.');
+        }
+
+        $context = (new OrganizationContextService())->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new RuntimeException('Konteks organisasi dan unit aktif wajib dipilih.');
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
     }
 
     /**
@@ -31,6 +59,7 @@ class DistributionService
         int $userId
     ): int {
         $this->validateOrderData($data);
+        $tenant = $this->currentTenant();
 
         $now = date('Y-m-d H:i:s');
 
@@ -52,6 +81,8 @@ class DistributionService
             }
 
             $exists = $this->db->table('distribution_orders')
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->where('order_number', trim($data['order_number']))
                 ->countAllResults();
 
@@ -129,6 +160,8 @@ class DistributionService
 
             $this->db->table('distribution_orders')->insert([
                 'order_number' => trim($data['order_number']),
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'customer_id' => $customerId,
                 'order_date' => $data['order_date'],
                 'requested_delivery_date' => $data['requested_delivery_date'] ?? null,
@@ -269,6 +302,8 @@ class DistributionService
             );
         }
 
+        $tenant = $this->currentTenant();
+
         $order = $this->db->table('distribution_orders o')
             ->select([
                 'o.*',
@@ -280,6 +315,8 @@ class DistributionService
                 'left'
             )
             ->where('o.id', $id)
+            ->where('o.organization_id', $tenant['organization_id'])
+            ->where('o.organization_unit_id', $tenant['organization_unit_id'])
             ->get()
             ->getRowArray();
 
@@ -322,6 +359,8 @@ class DistributionService
                 'left'
             )
             ->where('d.distribution_order_id', $id)
+            ->where('d.organization_id', $tenant['organization_id'])
+            ->where('d.organization_unit_id', $tenant['organization_unit_id'])
             ->groupBy('d.id')
             ->orderBy('d.delivery_date', 'DESC')
             ->orderBy('d.id', 'DESC')
@@ -356,8 +395,11 @@ class DistributionService
                 )
                 ->join(
                     'product_batches pb',
-                    'pb.id = di.batch_id',
-                    'left'
+                    'pb.id = di.batch_id'
+                        . ' AND pb.organization_id = ' . $tenant['organization_id']
+                        . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                    'left',
+                    false
                 )
                 ->where('di.delivery_id', (int) $delivery['id'])
                 ->orderBy('di.id', 'ASC')
