@@ -84,9 +84,11 @@ class SalesService
             throw new RuntimeException('Konfigurasi priceMode tidak valid.');
         }
 
-        if (!in_array($this->policy->saleAccessPolicy, ['any', 'creator'], true)) {
+        /* if (!in_array($this->policy->saleAccessPolicy, ['any', 'creator'], true)) {
             throw new RuntimeException('Konfigurasi saleAccessPolicy tidak valid.');
         }
+ */
+
 
         if ($db === null) {
             $dbGroup = config(DatabaseConnect::class);
@@ -99,17 +101,41 @@ class SalesService
             ?? static fn (): DateTimeImmutable => new DateTimeImmutable('now');
 
         $this->saleNumberService = $saleNumberService
-            ?? new SaleNumberService(
-                $db,
-                $this->policy->isolationLevel,
-                $this->policy->maxActiveReservations
-            );
+              ?? new SaleNumberService(
+                  $db,
+                  $this->policy->isolationLevel,
+                  $this->policy->maxActiveReservations,
+                  $this->clock
+              );
 
         $this->priceResolver = $priceResolver ?? new ProductPriceResolver();
-        $this->documentNumbers = $documentNumbers ?? new DocumentNumberService($db);
-        // var_dump(class_exists(\Modules\Sales\Config\SalesPolicy::class));
+        $this->documentNumbers = $documentNumbers ?? new DocumentNumberService($db, $this->clock);
+
         if (!in_array($this->policy->readScope, ['unit', 'memberships'], true)) {
             throw new RuntimeException('Konfigurasi readScope tidak valid.');
+        }
+
+        if (!in_array($this->policy->isolationLevel, [null, 'READ COMMITTED', 'REPEATABLE READ'], true)) {
+            throw new RuntimeException(
+                'Konfigurasi isolationLevel tidak valid (null, READ COMMITTED, atau REPEATABLE READ).'
+            );
+        }
+
+        if (!in_array($this->policy->taxMode, ['client', 'server'], true)) {
+            throw new RuntimeException('Konfigurasi taxMode tidak valid.');
+        }
+        foreach ([
+            'maxItemDiscountPercent'   => $this->policy->maxItemDiscountPercent,
+            'maxHeaderDiscountPercent' => $this->policy->maxHeaderDiscountPercent,
+            'taxRatePercent'           => $this->policy->taxRatePercent,
+        ] as $name => $value) {
+            if (!is_finite($value) || $value < 0 || $value > 100) {
+                throw new RuntimeException("Konfigurasi {$name} harus antara 0 dan 100.");
+            }
+        }
+
+        if ($this->policy->saleDateMaxAgeHours < 0 || $this->policy->saleDateMaxAgeHours > 168) {
+            throw new RuntimeException('Konfigurasi saleDateMaxAgeHours harus antara 0 dan 168.');
         }
     }
 
@@ -393,7 +419,7 @@ class SalesService
                 (string) $request['payload_hash'],
                 $payloadHash
             )) {
-                throw new \DomainException(
+                throw new ConflictException(
                     'Idempotency-Key sudah digunakan untuk payload berbeda.'
                 );
             }
@@ -642,7 +668,7 @@ class SalesService
             2
         );
 
-        $taxAmount = round(
+        /* $taxAmount = round(
             $this->numericValue(
                 $data['tax_amount'] ?? 0,
                 'Pajak'
@@ -657,7 +683,24 @@ class SalesService
             throw new InvalidArgumentException(
                 'Diskon transaksi melebihi subtotal.'
             );
+        } */
+
+        $this->assertNonNegative($headerDiscount, 'Diskon transaksi');
+
+        if ($headerDiscount > $subtotal) {
+            throw new InvalidArgumentException(
+                'Diskon transaksi melebihi subtotal.'
+            );
         }
+
+        $this->assertDiscountWithinPolicy(
+            $headerDiscount,
+            $subtotal,
+            $this->policy->maxHeaderDiscountPercent,
+            'Diskon transaksi'
+        );
+
+        $taxAmount = $this->resolveTaxAmount($data, $subtotal, $headerDiscount);
 
         $charges = $this->prepareAdditionalCharges(
             $data['additional_charges'] ?? []
@@ -871,6 +914,36 @@ class SalesService
             $customerType
         );
 
+        /*  // Validasi diskon transaksi.
+         $headerDiscount = round(
+             $this->numericValue(
+                 $data['discount_amount'] ?? 0,
+                 'Diskon transaksi'
+             ),
+             2
+         );
+
+         $this->assertNonNegative(
+             $headerDiscount,
+             'Diskon transaksi'
+         );
+
+         if ($headerDiscount > $subtotal) {
+             throw new InvalidArgumentException(
+                 'Diskon transaksi melebihi subtotal.'
+             );
+         }
+
+         // Validasi pajak.
+         $taxAmount = round(
+             $this->numericValue(
+                 $data['tax_amount'] ?? 0,
+                 'Pajak'
+             ),
+             2
+         );
+
+         $this->assertNonNegative($taxAmount, 'Pajak'); */
         // Validasi diskon transaksi.
         $headerDiscount = round(
             $this->numericValue(
@@ -880,10 +953,7 @@ class SalesService
             2
         );
 
-        $this->assertNonNegative(
-            $headerDiscount,
-            'Diskon transaksi'
-        );
+        $this->assertNonNegative($headerDiscount, 'Diskon transaksi');
 
         if ($headerDiscount > $subtotal) {
             throw new InvalidArgumentException(
@@ -891,16 +961,15 @@ class SalesService
             );
         }
 
-        // Validasi pajak.
-        $taxAmount = round(
-            $this->numericValue(
-                $data['tax_amount'] ?? 0,
-                'Pajak'
-            ),
-            2
+        $this->assertDiscountWithinPolicy(
+            $headerDiscount,
+            $subtotal,
+            $this->policy->maxHeaderDiscountPercent,
+            'Diskon transaksi'
         );
 
-        $this->assertNonNegative($taxAmount, 'Pajak');
+        // Pajak.
+        $taxAmount = $this->resolveTaxAmount($data, $subtotal, $headerDiscount);
 
         // Validasi biaya tambahan.
         $charges = $this->prepareAdditionalCharges(
@@ -1213,16 +1282,6 @@ class SalesService
 
         $this->assertPostingIntegrity($saleId, $sale);
 
-        if ($paidAmount > 0) {
-            $this->recordPayment(
-                $sale,
-                $paidAmount,
-                $paymentMethod,
-                $this->nullableString($payment['reference_number'] ?? null),
-                $userId,
-                $branch
-            );
-        }
 
         $now = $this->nowString();
 
@@ -1258,14 +1317,33 @@ class SalesService
             );
         }
 
+        if ($paidAmount > 0) {
+            $this->recordPayment(
+                $sale,
+                $paidAmount,
+                $paymentMethod,
+                $this->nullableString($payment['reference_number'] ?? null),
+                $userId,
+                $branch
+            );
+        }
+
+
         return true;
     }
 
     private function lockSaleHeader(int $saleId, int $userId): array
     {
-        $sale = $this->db->query(
+        /* $sale = $this->db->query(
             'SELECT * FROM sales WHERE id = ? FOR UPDATE',
             [$saleId]
+        )->getRowArray(); */
+
+        $branch = $this->resolveBranchContext($userId);
+
+        $sale = $this->db->query(
+            'SELECT * FROM sales WHERE id = ? AND organization_id = ? FOR UPDATE',
+            [$saleId, $branch['organization_id']]
         )->getRowArray();
 
         if (!$sale) {
@@ -1457,12 +1535,23 @@ class SalesService
             $resolveTarget,
             $errorMessage
         ): bool {
-            $sale = $this->db->query(
+            /* $sale = $this->db->query(
                 'SELECT id, status, created_by,organization_id, organization_unit_id
                  FROM sales
                  WHERE id = ?
                  FOR UPDATE',
                 [$saleId]
+            )->getRowArray(); */
+
+            $branch = $this->resolveBranchContext($userId);
+
+            $sale = $this->db->query(
+                'SELECT id, status, created_by, organization_id, organization_unit_id
+                 FROM sales
+                 WHERE id = ?
+                   AND organization_id = ?
+                 FOR UPDATE',
+                [$saleId, $branch['organization_id']]
             )->getRowArray();
 
             if (!$sale) {
@@ -1538,9 +1627,17 @@ class SalesService
         $units = $this->policy->readScope === 'memberships'
             ? $branch['visible_unit_ids']
             : [$branch['unit_id']];
+        /*
+                $builder->where('s.organization_id', $branch['organization_id'])
+                    ->whereIn('s.organization_unit_id', $units);
 
+        */
         $builder->where('s.organization_id', $branch['organization_id'])
             ->whereIn('s.organization_unit_id', $units);
+
+        if ($this->policy->saleAccessPolicy === 'creator') {
+            $builder->where('s.created_by', $userId);
+        }
         if ($status !== '') {
             if (!in_array($status, self::SALE_STATUSES, true)) {
                 throw new InvalidArgumentException(
@@ -1576,8 +1673,10 @@ class SalesService
     /**
      * @param int|null $userId Jika diisi, kebijakan akses transaksi diterapkan.
      */
-    public function getSaleDetail(int $saleId, ?int $userId = null): ?array
+    public function getSaleDetail(int $saleId, int $userId): ?array
     {
+        $this->assertPositiveId($userId, 'Pengguna');
+
         if ($saleId < 1) {
             return null;
         }
@@ -1593,9 +1692,10 @@ class SalesService
             return null;
         }
 
-        if ($userId !== null) {
+        /* if ($userId !== null) {
             $this->assertSaleAccess($sale, $userId, false);
-        }
+        } */
+        $this->assertSaleAccess($sale, $userId, false);
 
         $sale['items'] = $this->db->table('sale_items si')
             ->select('
@@ -1641,6 +1741,45 @@ class SalesService
     // ITEM PREPARATION
     // =========================================================
 
+    /**
+     * Pajak: server menghitung sendiri bila taxMode = 'server'.
+     */
+    private function resolveTaxAmount(
+        array $data,
+        float $subtotal,
+        float $headerDiscount
+    ): float {
+        if ($this->policy->taxMode === 'server') {
+            $base = max(0.0, $subtotal - $headerDiscount);
+
+            return round($base * $this->policy->taxRatePercent / 100, 2);
+        }
+
+        $tax = round($this->numericValue($data['tax_amount'] ?? 0, 'Pajak'), 2);
+        $this->assertNonNegative($tax, 'Pajak');
+
+        return $tax;
+    }
+
+    private function assertDiscountWithinPolicy(
+        float $discount,
+        float $base,
+        float $maxPercent,
+        string $label
+    ): void {
+        if ($maxPercent >= 100.0 || $base <= 0) {
+            return;
+        }
+
+        $limit = round($base * $maxPercent / 100, 2);
+
+        if ($discount > $limit + 0.005) {
+            throw new InvalidArgumentException(
+                "{$label} melebihi batas {$maxPercent}%."
+            );
+        }
+    }
+
     private function prepareItems(
         array $items,
         ?string $customerType = null
@@ -1653,6 +1792,7 @@ class SalesService
 
         $subtotal = 0.00;
         $prepared = [];
+        $unitMap = $this->loadSaleUnits($items);
 
         foreach ($items as $item) {
             if (!is_array($item)) {
@@ -1715,17 +1855,20 @@ class SalesService
             }
 
             // Satu query: produk aktif sekaligus satuan jualnya.
-            $productUnit = $this->db->table('product_units pu')
-                ->select('pu.conversion_factor')
-                ->join('products p', 'p.id = pu.product_id')
-                ->where('pu.product_id', $productId)
-                ->where('pu.unit_id', $unitId)
-                ->where('pu.is_active', 1)
-                ->where('pu.is_sale_unit', 1)
-                ->where('p.is_active', 1)
-                ->where('p.deleted_at', null)
-                ->get()
-                ->getRowArray();
+            /*  $productUnit = $this->db->table('product_units pu')
+                 ->select('pu.conversion_factor')
+                 ->join('products p', 'p.id = pu.product_id')
+                 ->where('pu.product_id', $productId)
+                 ->where('pu.unit_id', $unitId)
+                 ->where('pu.is_active', 1)
+                 ->where('pu.is_sale_unit', 1)
+                 ->where('p.is_active', 1)
+                 ->where('p.deleted_at', null)
+                 ->get()
+                 ->getRowArray(); */
+
+            // Satu query: produk aktif sekaligus satuan jualnya.
+            $productUnit = $unitMap[$productId . ':' . $unitId] ?? null;
 
             if (!$productUnit) {
                 $this->throwInvalidItemReference($productId);
@@ -1760,11 +1903,19 @@ class SalesService
 
             $gross = round($quantity * $unitPrice, 2);
 
+
             if ($discount > $gross) {
                 throw new InvalidArgumentException(
                     'Diskon item melebihi nilai penjualan.'
                 );
             }
+
+            $this->assertDiscountWithinPolicy(
+                $discount,
+                $gross,
+                $this->policy->maxItemDiscountPercent,
+                'Diskon item'
+            );
 
             $lineSubtotal = round($gross - $discount, 2);
             $subtotal += $lineSubtotal;
@@ -1791,6 +1942,56 @@ class SalesService
             round($subtotal, 2),
             $prepared,
         ];
+    }
+
+    /**
+    * Satu query untuk seluruh item: [ "productId:unitId" => ['conversion_factor' => ...] ].
+    */
+    private function loadSaleUnits(array $items): array
+    {
+        $productIds = [];
+        $unitIds = [];
+
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                continue; // ditolak oleh validasi per item di prepareItems
+            }
+
+            $p = $item['product_id'] ?? null;
+            $u = $item['unit_id'] ?? null;
+
+            if (is_scalar($p) && ctype_digit((string) $p) && (int) $p > 0) {
+                $productIds[(int) $p] = true;
+            }
+
+            if (is_scalar($u) && ctype_digit((string) $u) && (int) $u > 0) {
+                $unitIds[(int) $u] = true;
+            }
+        }
+
+        if ($productIds === [] || $unitIds === []) {
+            return [];
+        }
+
+        $rows = $this->db->table('product_units pu')
+            ->select('pu.product_id, pu.unit_id, pu.conversion_factor')
+            ->join('products p', 'p.id = pu.product_id')
+            ->whereIn('pu.product_id', array_keys($productIds))
+            ->whereIn('pu.unit_id', array_keys($unitIds))
+            ->where('pu.is_active', 1)
+            ->where('pu.is_sale_unit', 1)
+            ->where('p.is_active', 1)
+            ->where('p.deleted_at', null)
+            ->get()
+            ->getResultArray();
+
+        $map = [];
+
+        foreach ($rows as $row) {
+            $map[$row['product_id'] . ':' . $row['unit_id']] = $row;
+        }
+
+        return $map;
     }
 
     /**
@@ -2053,9 +2254,15 @@ class SalesService
             throw new RuntimeException('Transaksi tidak memiliki unit asal.');
         }
 
+        /*         $unitClause = $this->policy->allowUnassignedStock
+                    ? '(organization_unit_id = ? OR organization_unit_id IS NULL)'
+                    : 'organization_unit_id = ?';
+                     */
+
         $unitClause = $this->policy->allowUnassignedStock
-            ? '(organization_unit_id = ? OR organization_unit_id IS NULL)'
+            ? '(organization_unit_id = ? OR (organization_unit_id IS NULL AND organization_id = ' . $saleOrgId . '))'
             : 'organization_unit_id = ?';
+
         while ($remainingQuantity > self::EPSILON) {
             // Kunci satu potongan batch berikutnya sesuai urutan FEFO.
             $batches = $this->db->query(
@@ -2758,6 +2965,9 @@ class SalesService
     // NUMBER GENERATION
     // =========================================================
 
+    /**
+     * @deprecated Mem-bypass sistem reservasi. Gunakan reserveSaleNumber().
+     */
     public function generateSaleNumber(): string
     {
         for ($attempt = 0; $attempt < self::MAX_NUMBER_ATTEMPTS; $attempt++) {
@@ -2900,12 +3110,26 @@ class SalesService
         // Bandingkan dalam zona waktu aplikasi.
         $date = $date->setTimezone($tz);
 
-        if (
-            $date->format('Y-m-d') !== $now->format('Y-m-d')
-            || $date > $now->modify('+5 minutes')
-        ) {
+        /*  if (
+             $date->format('Y-m-d') !== $now->format('Y-m-d')
+             || $date > $now->modify('+5 minutes')
+         ) {
+             throw new InvalidArgumentException(
+                 'Tanggal penjualan POS harus hari ini.'
+             );
+         } */
+
+        $maxAge = max(0, $this->policy->saleDateMaxAgeHours);
+
+        $tooOld = $maxAge > 0
+            ? $date < $now->modify("-{$maxAge} hours")
+            : $date->format('Y-m-d') !== $now->format('Y-m-d');
+
+        if ($tooOld || $date > $now->modify('+5 minutes')) {
             throw new InvalidArgumentException(
-                'Tanggal penjualan POS harus hari ini.'
+                $maxAge > 0
+                    ? "Tanggal penjualan POS tidak boleh lebih dari {$maxAge} jam yang lalu."
+                    : 'Tanggal penjualan POS harus hari ini.'
             );
         }
 
