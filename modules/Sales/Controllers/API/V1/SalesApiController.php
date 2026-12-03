@@ -204,6 +204,105 @@ class SalesApiController extends ApiController
         }
     }
 
+
+
+    // =========================================================
+    // PUT /api/v1/sales/sales-api/{id}
+    // UPDATE DRAFT
+    // =========================================================
+    public function update($id = null)
+    {
+        $userId = $this->requireAuth();
+
+        if ($userId < 1) {
+            return $this->unauthenticatedResponse();
+        }
+
+        $saleId = $this->normalizeId($id);
+
+        if ($saleId === null) {
+            return $this->invalidIdResponse();
+        }
+
+        $data = $this->getRequestData();
+
+        if (!is_array($data)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Format request tidak valid.'
+            );
+        }
+
+        if (
+            !isset($data['items'])
+            || !is_array($data['items'])
+            || $data['items'] === []
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::VALIDATION_ERROR,
+                'Minimal satu item diperlukan.'
+            );
+        }
+
+        $idempotencyKey = $this->getIdempotencyKey();
+
+        if ($idempotencyKey === null) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Idempotency-Key wajib dikirim.'
+            );
+        }
+
+        if (!$this->isValidIdempotencyKey($idempotencyKey)) {
+            return $this->apiFail(
+                ApiErrorCode::BAD_REQUEST,
+                'Idempotency-Key tidak valid.'
+            );
+        }
+
+        try {
+            $updatedSaleId = $this->salesService->updateDraft(
+                $saleId,
+                $data,
+                $userId,
+                $idempotencyKey
+            );
+
+            $sale = $this->salesService->getSaleDetail(
+                $updatedSaleId,
+                $userId
+            );
+
+            if (!$sale) {
+                $this->logError(
+                    'update.detail',
+                    new RuntimeException(
+                        'Draft berhasil diperbarui tetapi detail tidak ditemukan.'
+                    ),
+                    ['sale_id' => $saleId]
+                );
+
+                return $this->apiFail(
+                    ApiErrorCode::INTERNAL_SERVER_ERROR,
+                    'Draft berhasil diperbarui tetapi detail gagal dimuat.'
+                );
+            }
+
+            return $this->apiOk(
+                $sale,
+                'Draft penjualan berhasil diperbarui.'
+            );
+        } catch (Throwable $e) {
+            return $this->failFromException(
+                'update',
+                $e,
+                'Terjadi kesalahan saat memperbarui draft.',
+                ['sale_id' => $saleId]
+            );
+        }
+    }
+
+
     // =========================================================
     // POST /api/v1/sales/sales-api/checkout
     // =========================================================
@@ -299,37 +398,6 @@ class SalesApiController extends ApiController
     }
 
     // =========================================================
-    // GET/POST generate number (existing endpoint)
-    // =========================================================
-    /**
-     * @deprecated Hanya pratinjau acak, bukan nomor yang direservasi, dan
-     *             formatnya berbeda dari nomor asli. Gunakan reserveNumber().
-     */
-    public function generateNumber()
-    {
-        $userId = $this->requireAuth();
-
-        if ($userId < 1) {
-            return $this->unauthenticatedResponse();
-        }
-
-        try {
-            $saleNumber = $this->salesService->generateSaleNumber();
-
-            return $this->apiOk(
-                ['sale_number' => $saleNumber],
-                'Nomor transaksi berhasil dibuat.'
-            );
-        } catch (Throwable $e) {
-            return $this->failFromException(
-                'generateNumber',
-                $e,
-                'Gagal membuat nomor transaksi.'
-            );
-        }
-    }
-
-    // =========================================================
     // POST /api/v1/sales/sales-api/reserve-number
     // =========================================================
     public function reserveNumber()
@@ -386,6 +454,16 @@ class SalesApiController extends ApiController
                 . self::MAX_MANUAL_NUMBER_LENGTH . ' karakter.'
             );
         }
+        // disesuaikan nanti dengan DynamicRoute
+        /* if (
+            $manualNumber !== null
+            && !(auth()->user()?->can('sales.manual_number') ?? false)
+        ) {
+            return $this->apiFail(
+                ApiErrorCode::FORBIDDEN,
+                'Anda tidak berhak menggunakan nomor transaksi manual.'
+            );
+        } */
 
         try {
             $reservation = $this->salesService->reserveSaleNumber(
@@ -439,7 +517,21 @@ class SalesApiController extends ApiController
                 : $data;
 
             $payment = $this->paymentFromRequest($paymentData);
-            $idempotencyKey = $this->request->getHeaderLine('Idempotency-Key');
+            $idempotencyKey = $this->getIdempotencyKey();
+
+            if ($idempotencyKey === null) {
+                return $this->apiFail(
+                    ApiErrorCode::BAD_REQUEST,
+                    'Idempotency-Key wajib dikirim.'
+                );
+            }
+
+            if (!$this->isValidIdempotencyKey($idempotencyKey)) {
+                return $this->apiFail(
+                    ApiErrorCode::BAD_REQUEST,
+                    'Idempotency-Key tidak valid.'
+                );
+            }
 
 
             $this->salesService->postSale(
@@ -572,7 +664,25 @@ class SalesApiController extends ApiController
             return $this->invalidIdResponse();
         }
 
-        $restoreHeld = filter_var(
+        try {
+            $this->salesService->cancelSale($saleId, $userId);
+
+            return $this->saleResponse(
+                'cancel',
+                $saleId,
+                $userId,
+                'Transaksi berhasil dibatalkan.'
+            );
+        } catch (Throwable $e) {
+            return $this->failFromException(
+                'cancel',
+                $e,
+                'Terjadi kesalahan saat membatalkan penjualan.',
+                ['sale_id' => $saleId]
+            );
+        }
+
+        /* $restoreHeld = filter_var(
             $this->request->getGet('restore_held') ?? '0',
             FILTER_VALIDATE_BOOLEAN
         );
@@ -604,7 +714,7 @@ class SalesApiController extends ApiController
                     'restore_held' => $restoreHeld,
                 ]
             );
-        }
+        } */
     }
 
     // =========================================================
@@ -677,10 +787,15 @@ class SalesApiController extends ApiController
 
         // InsufficientStockException turunan BusinessRuleException,
         // jadi harus diperiksa lebih dulu.
-        if (
-            $e instanceof InsufficientStockException
-            || $e instanceof ConflictException
-        ) {
+        if ($e instanceof InsufficientStockException) {
+            return $this->apiFail(
+                ApiErrorCode::CONFLICT,
+                $e->getMessage(),
+                extensions: ['code' => 'INSUFFICIENT_STOCK']
+            );
+        }
+
+        if ($e instanceof ConflictException) {
             return $this->apiFail(
                 ApiErrorCode::CONFLICT,
                 $e->getMessage()
@@ -736,27 +851,7 @@ class SalesApiController extends ApiController
      */
     private function normalizeId(mixed $id): ?int
     {
-        if (is_int($id)) {
-            return $id > 0 ? $id : null;
-        }
-
-        if (!is_string($id) && !is_numeric($id)) {
-            return null;
-        }
-
-        $value = trim((string) $id);
-
-        if ($value === '' || !preg_match('/^[1-9][0-9]*$/D', $value)) {
-            return null;
-        }
-
-        $validated = filter_var(
-            $value,
-            FILTER_VALIDATE_INT,
-            ['options' => ['min_range' => 1]]
-        );
-
-        return $validated === false ? null : $validated;
+        return $this->validId(is_int($id) ? $id : (is_scalar($id) ? trim((string) $id) : null));
     }
 
     private function getIdempotencyKey(): ?string
@@ -792,7 +887,7 @@ class SalesApiController extends ApiController
         $amountReceived = $data['amount_received']
             ?? $appliedAmount;
 
-        $changeAmount = $data['change_amount'] ?? 0;
+        // $changeAmount = $data['change_amount'] ?? 0;
 
         $paymentMethod = $data['payment_method'] ?? null;
 
@@ -811,7 +906,7 @@ class SalesApiController extends ApiController
             'amount'            => $appliedAmount,
             'applied_amount'    => $appliedAmount,
             'amount_received'   => $amountReceived,
-            'change_amount'     => $changeAmount,
+            // 'change_amount'     => $changeAmount,
             'payment_method'    => $paymentMethod,
             'reference_number'  => $this->nullableString(
                 $data['reference_number'] ?? null
