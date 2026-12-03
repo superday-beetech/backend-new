@@ -526,6 +526,11 @@ class OrganizationMembershipService
             $payload['is_default'] = 0;
         }
 
+        // An inactive membership cannot be selected as the user's default organization.
+        if (($payload['status'] ?? null) === 'inactive') {
+            $payload['is_default'] = 0;
+        }
+
         return $payload;
     }
 
