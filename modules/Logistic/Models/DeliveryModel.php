@@ -11,6 +11,8 @@ class DeliveryModel extends MasterModel
     protected $table = 'deliveries';
 
     protected $allowedFields = [
+        'organization_id',
+        'organization_unit_id',
         'delivery_number',
         'distribution_order_id',
         'delivery_date',
