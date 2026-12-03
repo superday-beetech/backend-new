@@ -65,7 +65,7 @@ class CustomerApiPosController extends ApiController
 
         $builder = $this->db->table($this->table);
 
-        $this->applyFilters($builder, $search, $exact, $isActive, $type);
+        $this->applyFilters($builder, $search, $exact, $isActive, $type, $tenant['organization_id']);
 
         $items = $builder
             ->orderBy('name', 'ASC')
