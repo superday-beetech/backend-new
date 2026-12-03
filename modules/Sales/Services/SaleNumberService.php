@@ -231,7 +231,7 @@ final class SaleNumberService
                 );
             }
 
-            $now = date('Y-m-d H:i:s');
+            $now = $this->nowString();
 
             $inserted = $this->db->table('sales_number_reservations')->insert([
                 'reservation_key'      => $reservationKey,
@@ -381,7 +381,7 @@ final class SaleNumberService
             ->update([
                 'sale_id'    => $saleId,
                 'status'     => 'consumed',
-                'updated_at' => date('Y-m-d H:i:s'),
+                'updated_at' => $this->nowString(),
             ]);
 
         if (!$updated || $this->db->affectedRows() !== 1) {
@@ -426,7 +426,7 @@ final class SaleNumberService
      {
          $cutoff = date(
              'Y-m-d H:i:s',
-             time() - max(1, $olderThanHours) * 3600
+             $this->nowString() - max(1, $olderThanHours) * 3600
          );
 
          $this->db->query(
@@ -434,7 +434,7 @@ final class SaleNumberService
               SET status = 'abandoned', updated_at = ?
               WHERE status = 'reserved'
                 AND created_at < ?",
-             [date('Y-m-d H:i:s'), $cutoff]
+             [$this->nowString(), $cutoff]
          );
 
          return (int) $this->db->affectedRows();
