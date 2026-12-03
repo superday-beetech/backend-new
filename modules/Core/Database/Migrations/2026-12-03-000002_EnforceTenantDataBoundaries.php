@@ -41,12 +41,11 @@ final class EnforceTenantDataBoundaries extends Migration
         'prescriptions',
     ];
 
+    // Product, supplier, doctor, price, and print-template ownership is
+    // intentionally not backfilled here. Those master-data sharing rules
+    // require a separate policy decision. Product recalls are operational
+    // records and belong to the confirmed organization.
     private const ORGANIZATION_SCOPED_TABLES = [
-        'products',
-        'suppliers',
-        'doctors',
-        'product_prices',
-        'print_templates',
         'product_recalls',
     ];
 
