@@ -1081,9 +1081,9 @@ class InventoryService
                AND poi.organization_unit_id = ?
              GROUP BY poi.id, poi.quantity_base',
                 [
+                    $receiptId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
-                    $receiptId,
                     $purchaseOrderId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
