@@ -408,7 +408,9 @@ final class SaleNumberService
      */
     public function abandon(
         string $reservationKey,
-        int $userId
+        int $userId,
+        int $organizationId,
+        int $organizationUnitId
     ): bool {
         $reservationKey = trim($reservationKey);
 
@@ -421,6 +423,8 @@ final class SaleNumberService
         $this->db->table('sales_number_reservations')
             ->where('reservation_key', $reservationKey)
             ->where('user_id', $userId)
+            ->where('organization_id', $organizationId)
+            ->where('organization_unit_id', $organizationUnitId)
             ->where('status', 'reserved')
             ->update([
                 'status'     => 'abandoned',
