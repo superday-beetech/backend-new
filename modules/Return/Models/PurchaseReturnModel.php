@@ -11,6 +11,8 @@ class PurchaseReturnModel extends MasterModel
     protected $table = 'purchase_returns';
 
     protected $allowedFields = [
+        'organization_id',
+        'organization_unit_id',
         'return_number',
         'supplier_id',
         'goods_receipt_id',
