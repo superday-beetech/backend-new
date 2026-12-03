@@ -318,9 +318,12 @@ foreach ($manifest['modules'] as $module => $entry) {
 
     // Semua API operasional wajib memiliki konteks organisasi aktif.
     // Auth dikecualikan agar login/token/bootstrap tidak terkunci konteks.
-    $moduleApiFilter = $module === 'Auth'
+     /* $moduleApiFilter = $module === 'Auth'
         ? $apiFilter
-        : ['rbac', 'organization-context'];
+        : ['rbac', 'organization-context']; */
+    $moduleApiFilter = $module === 'Auth'
+        ? ['throttle:30,60', $apiFilter]
+        : ['throttle:300,60', 'rbac', 'organization-context'];
 
     $routes->group(
         "api/v1/{$prefix}",
