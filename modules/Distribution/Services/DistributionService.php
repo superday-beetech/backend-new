@@ -71,6 +71,10 @@ class DistributionService
             $customer = $this->db->table('customers')
                 ->where('id', $customerId)
                 ->where('is_active', 1)
+                ->groupStart()
+                    ->where('organization_id', null)
+                    ->orWhere('organization_id', $tenant['organization_id'])
+                ->groupEnd()
                 ->get()
                 ->getRowArray();
 
@@ -311,8 +315,10 @@ class DistributionService
             ])
             ->join(
                 'customers c',
-                'c.id = o.customer_id',
-                'left'
+                'c.id = o.customer_id'
+                    . ' AND (c.organization_id IS NULL OR c.organization_id = o.organization_id)',
+                'left',
+                false
             )
             ->where('o.id', $id)
             ->where('o.organization_id', $tenant['organization_id'])
