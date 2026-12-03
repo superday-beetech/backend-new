@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Filters;
 
+use App\Enum\ApiErrorCode;
+use App\Libraries\Api\ProblemDetails;
+
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\RequestInterface;
 use CodeIgniter\HTTP\ResponseInterface;
@@ -31,16 +34,15 @@ final class ThrottleFilter implements FilterInterface
             || $throttler->check('thr_p_' . md5($ip), $max * 5, $window) === false;
 
         if ($limited) {
-            return service('response')
-                ->setStatusCode(429)
-                ->setHeader('Retry-After', (string) max(1, $throttler->getTokenTime()))
-                ->setContentType('application/problem+json')
-                ->setJSON([
-                    'type'   => 'about:blank',
-                    'title'  => 'Too Many Requests',
-                    'status' => 429,
-                    'detail' => 'Terlalu banyak permintaan. Coba lagi sebentar.',
-                ]);
+            return ProblemDetails::respond(
+                service('response'),
+                $request,
+                ApiErrorCode::TOO_MANY_REQUESTS,
+                429,
+                'Terlalu banyak permintaan. Coba lagi sebentar.',
+                [],
+                ['Retry-After' => (string) max(1, $throttler->getTokenTime())],
+            );
         }
 
         return null;
