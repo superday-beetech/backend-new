@@ -794,6 +794,7 @@ class DeliveryService
      */
     private function resolveOrderStatus(int $orderId): string
     {
+        $tenant = $this->currentTenant();
         $items = $this->db->query(
             'SELECT
                 oi.id,
