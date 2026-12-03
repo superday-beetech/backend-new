@@ -35,14 +35,6 @@ class CustomerApiController extends ApiController
         return ['organization_id' => $organizationId, 'organization_unit_id' => $unitId];
     }
 
-    private function applyCustomerVisibility($builder, int $organizationId): void
-    {
-        $builder->groupStart()
-            ->where('customers.organization_id', null)
-            ->orWhere('customers.organization_id', $organizationId)
-            ->groupEnd();
-    }
-
     /**
      * GET /customer-api
      */
