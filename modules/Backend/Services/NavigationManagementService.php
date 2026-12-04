@@ -344,7 +344,14 @@ final class NavigationManagementService
             }
 
             $visited[$currentId] = true;
-            $parent = $this->menus->find($currentId);
+
+            // Lock each ancestor while validating the new parent chain.
+            // deleteMenu() locks the same row before checking children, so
+            // adding a child and deleting its parent cannot pass concurrently.
+            $parent = Database::connect()->query(
+                'SELECT * FROM menus WHERE id = ? FOR UPDATE',
+                [$currentId]
+            )->getRowArray();
 
             if (! $parent) {
                 throw new InvalidArgumentException('Parent menu tidak ditemukan.');
