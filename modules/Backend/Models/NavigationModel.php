@@ -276,7 +276,7 @@ class NavigationModel extends Model
     // ═══════════════════════════════════════════════════════════════════
     public function getNavigationForGroups(array $userGroups, string $section = 'frontend'): array
     {
-        $positions = ['sidebar', 'apps', 'quick_links', 'topbar'];
+        $positions = ['sidebar', 'apps', 'quick_links', 'topbar', 'down'];
         $result = array_fill_keys($positions, []);
 
         $userGroups = array_values(array_unique(array_filter(
