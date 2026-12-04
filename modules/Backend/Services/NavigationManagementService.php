@@ -165,7 +165,11 @@ final class NavigationManagementService
         }
     }
 
-    public function deleteMenu(int $menuId): void
+    /**
+     * Returns true when deleted, false when children prevent deletion,
+     * and null when the requested menu does not exist.
+     */
+    public function deleteMenu(int $menuId): ?bool
     {
         if ($menuId < 1) {
             throw new InvalidArgumentException('ID menu tidak valid.');
@@ -175,14 +179,14 @@ final class NavigationManagementService
         $db->transBegin();
 
         try {
-            // Lock the target row while checking children and deleting it.
             $menu = $db->query(
                 'SELECT id FROM menus WHERE id = ? FOR UPDATE',
                 [$menuId]
             )->getRowArray();
 
             if (! $menu) {
-                throw new InvalidArgumentException('Menu tidak ditemukan.');
+                $db->transRollback();
+                return null;
             }
 
             $hasChildren = $db->table('menus')
@@ -190,9 +194,8 @@ final class NavigationManagementService
                 ->countAllResults();
 
             if ($hasChildren > 0) {
-                throw new RuntimeException(
-                    'Menu masih memiliki submenu. Pindahkan atau hapus submenu terlebih dahulu.'
-                );
+                $db->transRollback();
+                return false;
             }
 
             if ($db->table('menu_groups')->where('menu_id', $menuId)->delete() === false) {
@@ -204,6 +207,7 @@ final class NavigationManagementService
             }
 
             $this->commitOrFail($db, 'Transaksi penghapusan menu gagal.');
+            return true;
         } catch (Throwable $e) {
             $db->transRollback();
             throw $e;
