@@ -6,268 +6,86 @@ namespace Modules\Backend\Controllers\API\V1;
 
 use App\Core\ApiController;
 use CodeIgniter\HTTP\ResponseInterface;
-use Config\Database;
 use InvalidArgumentException;
-use Modules\Backend\Models\NavigationModel;
+use Modules\Backend\Services\NavigationManagementService;
 use RuntimeException;
 use Throwable;
 
-class NavigationApiController extends ApiController
+final class NavigationApiController extends ApiController
 {
-    private NavigationModel $menuModel;
-
-    private const POSITIONS = [
-        'sidebar',
-        'topbar',
-        'down',
-        'quick_links',
-        'apps',
-    ];
-
-    private const SECTIONS = [
-        'backend',
-        'frontend',
-    ];
+    private NavigationManagementService $navigation;
 
     public function __construct()
     {
-        $this->menuModel = new NavigationModel();
+        $this->navigation = new NavigationManagementService();
     }
 
     /**
      * GET /api/v1/backend/navigation-api?position=sidebar&section=backend
      *
-     * Envelope sengaja mempertahankan data.data karena navigation.api.ts
-     * menggunakan apiGet() yang membuka satu lapisan envelope.
+     * Keep the nested data.data shape consumed by the existing frontend API.
      */
     public function index(): ResponseInterface
     {
-        $position = (string) ($this->request->getGet('position') ?? 'sidebar');
-        $section  = (string) ($this->request->getGet('section') ?? 'backend');
-
-        if (! in_array($position, self::POSITIONS, true) || ! in_array($section, self::SECTIONS, true)) {
-            return $this->apiFail('Posisi atau section navigasi tidak valid.', 422);
-        }
-
         try {
-            $roles = array_values(array_filter(
-                array_map(
-                    static fn (array $group): string => (string) ($group['name'] ?? ''),
-                    $this->menuModel->getAllGroups()
-                ),
-                static fn (string $name): bool => $name !== ''
-            ));
-
-            $data = [
-                'title'    => 'Manajemen Menu (' . ucfirst($section) . ' - ' . ucfirst($position) . ')',
-                'position' => $position,
-                'section'  => $section,
-                'menus'    => $this->menuModel->getMenusWithGroups($position, $section),
-                'roles'    => $roles,
-            ];
+            $position = (string) ($this->request->getGet('position') ?? 'sidebar');
+            $section  = (string) ($this->request->getGet('section') ?? 'backend');
 
             return $this->apiOk(
-                ['data' => $data],
+                ['data' => $this->navigation->getIndexData($position, $section)],
                 'Navigasi berhasil dimuat.'
             );
         } catch (Throwable $e) {
-            log_message('error', '[Navigation API][index] ' . $e->getMessage());
-
-            return $this->apiFail('Gagal memuat data navigasi.', 500);
+            return $this->handleException($e, 'Gagal memuat data navigasi.');
         }
     }
 
     /**
      * POST /navigation-api/create
-     * Menerima FormData dari MenuForm.
+     * Accepts multipart/form-data from the existing MenuForm.
      */
     public function create(): ResponseInterface
     {
-        $db = Database::connect();
-        $transactionStarted = false;
-
         try {
-            $idInput = trim((string) ($this->request->getPost('id') ?? ''));
-            $id = $idInput === '' ? null : filter_var($idInput, FILTER_VALIDATE_INT);
-
-            if ($idInput !== '' && ($id === false || (int) $id < 1)) {
-                throw new InvalidArgumentException('ID menu tidak valid.');
-            }
-
-            $title = trim((string) ($this->request->getPost('title') ?? ''));
-            $url = trim((string) ($this->request->getPost('url') ?? ''));
-            $icon = trim((string) ($this->request->getPost('icon') ?? ''));
-            $parentInput = $this->request->getPost('parent_id');
-            $parentId = ($parentInput === null || $parentInput === '') ? 0 : filter_var($parentInput, FILTER_VALIDATE_INT);
-            $position = (string) ($this->request->getPost('position') ?? 'sidebar');
-            $section = (string) ($this->request->getPost('section') ?? 'backend');
-            $activeInput = $this->request->getPost('is_active');
-            $groups = $this->request->getPost('groups') ?? [];
-
-            if ($title === '' || mb_strlen($title) > 150) {
-                throw new InvalidArgumentException('Judul menu wajib diisi dan maksimal 150 karakter.');
-            }
-
-            if (mb_strlen($url) > 2048 || mb_strlen($icon) > 150) {
-                throw new InvalidArgumentException('URL atau ikon menu terlalu panjang.');
-            }
-
-            if ($parentId === false || (int) $parentId < 0) {
-                throw new InvalidArgumentException('Parent menu tidak valid.');
-            }
-
-            if (! in_array($position, self::POSITIONS, true) || ! in_array($section, self::SECTIONS, true)) {
-                throw new InvalidArgumentException('Posisi atau section menu tidak valid.');
-            }
-
-            if (! is_array($groups) || ! array_is_list($groups)) {
-                throw new InvalidArgumentException('Format hak akses group tidak valid.');
-            }
-
-            $validGroups = array_column($this->menuModel->getAllGroups(), 'name');
-            $groups = array_values(array_unique(array_filter(
-                array_map(static function ($group): string {
-                    if (! is_string($group)) {
-                        throw new InvalidArgumentException('Nama group akses tidak valid.');
-                    }
-
-                    return trim($group);
-                }, $groups),
-                static fn (string $group): bool => $group !== ''
-            )));
-
-            foreach ($groups as $group) {
-                if (! in_array($group, $validGroups, true)) {
-                    throw new InvalidArgumentException('Terdapat group akses yang tidak terdaftar.');
-                }
-            }
-
-            $this->validateParent((int) $parentId, $id === null ? null : (int) $id, $position, $section);
-
-            $data = [
-                'title'     => $title,
-                'url'       => $url,
-                'icon'      => $icon,
-                'parent_id' => (int) $parentId,
-                'position'  => $position,
-                'section'   => $section,
-                'is_active' => in_array((string) $activeInput, ['1', 'true', 'on'], true) ? 1 : 0,
-            ];
-
-            $db->transBegin();
-            $transactionStarted = true;
-
-            if ($id !== null) {
-                $existingMenu = $this->menuModel->find((int) $id);
-
-                if (! $existingMenu) {
-                    $db->transRollback();
-                    return $this->apiFail('Menu tidak ditemukan.', 404);
-                }
-
-                if (
-                    ($existingMenu['position'] !== $position || $existingMenu['section'] !== $section)
-                    && $db->table('menus')->where('parent_id', (int) $id)->countAllResults() > 0
-                ) {
-                    throw new InvalidArgumentException('Posisi atau section menu induk tidak dapat diubah selama masih memiliki submenu.');
-                }
-
-                $scopeChanged = $existingMenu['position'] !== $position
-                    || $existingMenu['section'] !== $section;
-
-                if ($scopeChanged) {
-                    $maxRow = $db->table('menus')
-                        ->selectMax('sequence', 'max_sequence')
-                        ->where('position', $position)
-                        ->where('section', $section)
-                        ->get()
-                        ->getRowArray();
-
-                    $data['sequence'] = (int) ($maxRow['max_sequence'] ?? 0) + 1;
-                }
-
-                if (! $this->menuModel->update((int) $id, $data)) {
-                    throw new RuntimeException('Menu gagal diperbarui: ' . implode(', ', $this->menuModel->errors()));
-                }
-
-                $menuId = (int) $id;
-            } else {
-                $maxRow = $db->table('menus')
-                    ->selectMax('sequence', 'max_sequence')
-                    ->where('position', $position)
-                    ->where('section', $section)
-                    ->get()
-                    ->getRowArray();
-
-                $data['sequence'] = (int) ($maxRow['max_sequence'] ?? 0) + 1;
-                $insertedId = $this->menuModel->insert($data, true);
-
-                if (! $insertedId) {
-                    throw new RuntimeException('Menu gagal ditambahkan: ' . implode(', ', $this->menuModel->errors()));
-                }
-
-                $menuId = (int) $insertedId;
-            }
-
-            $this->menuModel->syncGroups($menuId, $groups);
-
-            if ($db->transStatus() === false || $db->transCommit() === false) {
-                throw new RuntimeException('Transaksi penyimpanan menu gagal.');
-            }
-
-            $transactionStarted = false;
+            $result = $this->navigation->saveMenu($this->request->getPost());
 
             return $this->response->setJSON([
                 'status'     => 'success',
-                'message'    => $id === null ? 'Menu berhasil ditambahkan.' : 'Menu berhasil diperbarui.',
+                'message'    => $result['created']
+                    ? 'Menu berhasil ditambahkan.'
+                    : 'Menu berhasil diperbarui.',
                 'csrf_token' => csrf_hash(),
-                'position'   => $position,
-                'section'    => $section,
-                'id'         => $menuId,
+                'position'   => $result['position'],
+                'section'    => $result['section'],
+                'id'         => $result['id'],
             ]);
-        } catch (InvalidArgumentException $e) {
-            if ($transactionStarted) {
-                $db->transRollback();
-            }
-
-            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
-            if ($transactionStarted) {
-                $db->transRollback();
-            }
-
-            log_message('error', '[Navigation API][create] ' . $e->getMessage());
-
-            return $this->apiFail('Menu gagal disimpan.', 500);
+            return $this->handleException($e, 'Menu gagal disimpan.');
         }
     }
 
     /**
      * POST /navigation-api/update-order
-     * Payload berupa array hierarki mentah dari NavigationView.
+     * Receives the raw tree submitted by NavigationView.
      */
     public function updateOrder(): ResponseInterface
     {
         try {
-            $tree = $this->request->getJSON(true);
+            $tree = $this->getRequestData();
 
             if (! is_array($tree) || $tree === [] || ! array_is_list($tree)) {
                 throw new InvalidArgumentException('Format struktur menu tidak valid.');
             }
 
-            $this->menuModel->saveHierarchy($tree);
+            $this->navigation->saveHierarchy($tree);
 
             return $this->response->setJSON([
                 'status'     => 'success',
                 'message'    => 'Struktur menu berhasil diperbarui.',
                 'csrf_token' => csrf_hash(),
             ]);
-        } catch (InvalidArgumentException $e) {
-            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
-            log_message('error', '[Navigation API][updateOrder] ' . $e->getMessage());
-
-            return $this->apiFail('Struktur menu gagal diperbarui.', 500);
+            return $this->handleException($e, 'Struktur menu gagal diperbarui.');
         }
     }
 
@@ -276,38 +94,14 @@ class NavigationApiController extends ApiController
      */
     public function destroy($id = null): ResponseInterface
     {
-        $menuId = filter_var($id, FILTER_VALIDATE_INT);
-
-        if ($menuId === false || (int) $menuId < 1) {
-            return $this->apiFail('ID menu tidak valid.', 422);
-        }
-
-        $menu = $this->menuModel->find((int) $menuId);
-        if (! $menu) {
-            return $this->apiFail('Menu tidak ditemukan.', 404);
-        }
-
-        $db = Database::connect();
-        $hasChildren = $db->table('menus')
-            ->where('parent_id', (int) $menuId)
-            ->countAllResults();
-
-        if ($hasChildren > 0) {
-            return $this->apiFail('Menu masih memiliki submenu. Pindahkan atau hapus submenu terlebih dahulu.', 409);
-        }
-
-        $db->transBegin();
-
         try {
-            $db->table('menu_groups')->where('menu_id', (int) $menuId)->delete();
+            $menuId = $this->validId($id);
 
-            if (! $this->menuModel->delete((int) $menuId) || $db->transStatus() === false) {
-                throw new RuntimeException('Menu gagal dihapus.');
+            if ($menuId === null) {
+                throw new InvalidArgumentException('ID menu tidak valid.');
             }
 
-            if ($db->transCommit() === false) {
-                throw new RuntimeException('Transaksi penghapusan menu gagal.');
-            }
+            $this->navigation->deleteMenu($menuId);
 
             return $this->response->setJSON([
                 'status'     => 'success',
@@ -315,28 +109,33 @@ class NavigationApiController extends ApiController
                 'csrf_token' => csrf_hash(),
             ]);
         } catch (Throwable $e) {
-            $db->transRollback();
-            log_message('error', '[Navigation API][destroy] ' . $e->getMessage());
+            $message = $e->getMessage();
 
-            return $this->apiFail('Menu gagal dihapus.', 500);
+            if ($message === 'Menu tidak ditemukan.') {
+                return $this->apiFail('NOT_FOUND', $message, 404);
+            }
+
+            if (str_contains($message, 'masih memiliki submenu')) {
+                return $this->apiFail('CONFLICT', $message, 409);
+            }
+
+            return $this->handleException($e, 'Menu gagal dihapus.');
         }
     }
 
     /**
      * POST /navigation-api/sync-menu-preview
-     * Bentuk respons mentah dipertahankan agar apiPost() membuka data preview.
+     * Raw response shape is retained for the existing apiPost() consumer.
      */
     public function syncMenuPreview(): ResponseInterface
     {
         try {
             return $this->response->setJSON([
                 'status' => 'success',
-                'data'   => $this->menuModel->getSyncMenuPreview(),
+                'data'   => $this->navigation->getSyncPreview(),
             ]);
         } catch (Throwable $e) {
-            log_message('error', '[Navigation API][syncMenuPreview] ' . $e->getMessage());
-
-            return $this->apiFail('Gagal memuat data sinkronisasi menu.', 500);
+            return $this->handleException($e, 'Gagal memuat data sinkronisasi menu.');
         }
     }
 
@@ -353,85 +152,56 @@ class NavigationApiController extends ApiController
             }
 
             $items = $payload['items'] ?? [];
-            $section = (string) ($payload['section'] ?? 'backend');
+            $section = $payload['section'] ?? 'backend';
 
             if (! is_array($items) || ! array_is_list($items)) {
                 throw new InvalidArgumentException('Format data menu tidak valid.');
             }
 
-            $result = $this->menuModel->syncMenu($items, $section);
+            if (! is_string($section)) {
+                throw new InvalidArgumentException('Section menu tidak valid.');
+            }
+
+            $result = $this->navigation->syncMenu($items, $section);
 
             return $this->response->setJSON([
                 'status'  => 'success',
                 'message' => 'Sinkronisasi menu selesai.',
                 'data'    => $result,
             ]);
-        } catch (InvalidArgumentException $e) {
-            return $this->apiFail($e->getMessage(), 422);
         } catch (Throwable $e) {
-            log_message('error', '[Navigation API][syncMenuSave] ' . $e->getMessage());
-
-            return $this->apiFail('Sinkronisasi gagal. Tidak ada perubahan yang disimpan.', 500);
-        }
-    }
-
-    private function validateParent(int $parentId, ?int $menuId, string $position, string $section): void
-    {
-        if ($parentId === 0) {
-            return;
-        }
-
-        $visited = [];
-        $currentId = $parentId;
-
-        while ($currentId > 0) {
-            if ($menuId !== null && $currentId === $menuId) {
-                throw new InvalidArgumentException('Menu tidak dapat menjadi parent bagi dirinya sendiri atau turunannya.');
-            }
-
-            if (isset($visited[$currentId])) {
-                throw new InvalidArgumentException('Struktur parent menu terdeteksi memiliki siklus.');
-            }
-
-            $visited[$currentId] = true;
-            $parent = $this->menuModel->find($currentId);
-
-            if (! $parent) {
-                throw new InvalidArgumentException('Parent menu tidak ditemukan.');
-            }
-
-            if ($parent['position'] !== $position || $parent['section'] !== $section) {
-                throw new InvalidArgumentException('Parent harus berada pada posisi dan section yang sama.');
-            }
-
-            $currentId = (int) ($parent['parent_id'] ?? 0);
+            return $this->handleException(
+                $e,
+                'Sinkronisasi gagal. Tidak ada perubahan yang disimpan.'
+            );
         }
     }
 
     /**
-    * GET /api/v1/navigation/sidebar
-    * Mengambil navigasi runtime berdasarkan group pengguna aktif.
-    */
+     * GET /api/v1/navigation/sidebar
+     * Runtime navigation is filtered by the authenticated user's groups.
+     */
     public function sidebar(): ResponseInterface
     {
-        $user = auth()->user();
+        try {
+            $user = auth()->user();
 
-        if (! $user) {
-            return $this->apiFail('Sesi pengguna tidak ditemukan.', 401);
+            if (! $user) {
+                return $this->apiFail('UNAUTHENTICATED', 'Sesi pengguna tidak ditemukan.', 401);
+            }
+
+            $groups = method_exists($user, 'getGroups')
+                ? $user->getGroups()
+                : [];
+
+            return $this->apiOk(
+                ['menus' => $this->navigation->getRuntimeNavigation(
+                    is_array($groups) ? $groups : []
+                )],
+                'Navigasi berhasil dimuat.'
+            );
+        } catch (Throwable $e) {
+            return $this->handleException($e, 'Gagal memuat navigasi pengguna.');
         }
-
-        $groups = method_exists($user, 'getGroups')
-            ? $user->getGroups()
-            : [];
-
-        $menus = $this->menuModel->getNavigationForGroups(
-            is_array($groups) ? $groups : [],
-            'frontend'
-        );
-
-        return $this->apiOk(
-            ['menus' => $menus],
-            'Navigasi berhasil dimuat.'
-        );
     }
 }
