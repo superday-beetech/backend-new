@@ -101,7 +101,19 @@ final class NavigationApiController extends ApiController
                 throw new InvalidArgumentException('ID menu tidak valid.');
             }
 
-            $this->navigation->deleteMenu($menuId);
+            $deleted = $this->navigation->deleteMenu($menuId);
+
+            if ($deleted === null) {
+                return $this->apiFail('NOT_FOUND', 'Menu tidak ditemukan.', 404);
+            }
+
+            if ($deleted === false) {
+                return $this->apiFail(
+                    'CONFLICT',
+                    'Menu masih memiliki submenu. Pindahkan atau hapus submenu terlebih dahulu.',
+                    409
+                );
+            }
 
             return $this->response->setJSON([
                 'status'     => 'success',
@@ -109,16 +121,6 @@ final class NavigationApiController extends ApiController
                 'csrf_token' => csrf_hash(),
             ]);
         } catch (Throwable $e) {
-            $message = $e->getMessage();
-
-            if ($message === 'Menu tidak ditemukan.') {
-                return $this->apiFail('NOT_FOUND', $message, 404);
-            }
-
-            if (str_contains($message, 'masih memiliki submenu')) {
-                return $this->apiFail('CONFLICT', $message, 409);
-            }
-
             return $this->handleException($e, 'Menu gagal dihapus.');
         }
     }
