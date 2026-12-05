@@ -89,4 +89,60 @@ class FileController extends Controller
             )
             ->setBody(file_get_contents($real));
     }
+
+    public function uploadOrganizationSetting(): ResponseInterface
+    {
+        if (auth()->user() === null) {
+            return $this->response
+                ->setStatusCode(401)
+                ->setJSON([
+                    'error' => true,
+                    'message' => 'Unauthenticated.',
+                    'data' => null,
+                ]);
+        }
+
+        $file = $this->request->getFile('file');
+        $name = (string) $this->request->getPost('setting_name');
+        $scope = (string) ($this->request->getPost('scope') ?: 'organization');
+
+        if ($file === null) {
+            return $this->response
+                ->setStatusCode(422)
+                ->setJSON([
+                    'error' => true,
+                    'message' => 'File wajib diunggah.',
+                    'data' => null,
+                ]);
+        }
+
+        try {
+            $result = service('organizationSettingsService')
+                ->uploadFile($name, $file, $scope);
+
+            return $this->response->setJSON([
+                'error' => false,
+                'message' => 'File berhasil diunggah.',
+                'data' => $result,
+            ]);
+        } catch (\InvalidArgumentException $e) {
+            return $this->response
+                ->setStatusCode(422)
+                ->setJSON([
+                    'error' => true,
+                    'message' => $e->getMessage(),
+                    'data' => null,
+                ]);
+        } catch (\Throwable $e) {
+            log_message('error', '[File Upload] ' . $e->getMessage());
+
+            return $this->response
+                ->setStatusCode(500)
+                ->setJSON([
+                    'error' => true,
+                    'message' => 'Upload file gagal.',
+                    'data' => null,
+                ]);
+        }
+    }
 }
