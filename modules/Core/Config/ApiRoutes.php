@@ -6,8 +6,8 @@ use CodeIgniter\Router\RouteCollection;
 
 /** @var RouteCollection $routes */
 
-// Static route must be loaded before the Core API wildcard router.
+// Explicit controller namespace: custom API routes are loaded in the router namespace.
 $routes->get(
     'organization-settings/preview/(:num)',
-    'OrganizationSettingsController::preview/$1'
+    '\\Modules\\Core\\Controllers\\API\\V1\\OrganizationSettingsController::preview/$1'
 );
