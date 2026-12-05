@@ -6,7 +6,6 @@ namespace Modules\Core\Filters;
 
 use App\Enum\ApiErrorCode;
 use App\Libraries\Api\ProblemDetails;
-
 use CodeIgniter\Filters\FilterInterface;
 use CodeIgniter\HTTP\IncomingRequest;
 use CodeIgniter\HTTP\RequestInterface;
@@ -17,27 +16,34 @@ use Throwable;
 final class OrganizationContextFilter implements FilterInterface
 {
     /**
-     * Modul yang tidak membutuhkan organisasi aktif untuk bootstrap,
-     * autentikasi, atau pengelolaan sesi.
+     * Modul yang tidak membutuhkan organisasi aktif.
      */
     private const CONTEXT_FREE_MODULES = [
         'auth',
     ];
 
     /**
-     * Endpoint Core yang harus tetap bisa dipanggil sebelum konteks
-     * organisasi dipilih atau ketika pengguna sedang menggantinya.
+     * Endpoint yang boleh diakses tanpa konteks organisasi aktif.
+     *
+     * Autentikasi dan permission tetap menjadi tanggung jawab
+     * filter/authorization layer masing-masing.
      */
     private const CONTEXT_FREE_ENDPOINTS = [
+        // Organization context
         'organization-context',
         'organization-context/index',
         'organization-context/index-context',
         'organization-context/index-available',
         'organization-context/switch-organization',
         'organization-context/clear-context',
+
+        // Organization management
         'organizations',
         'organizations/index',
         'organizations/create-organization',
+
+        // Backend bootstrap
+        'navigation-api/sidebar',
     ];
 
     public function before(RequestInterface $request, $arguments = null)
@@ -84,7 +90,7 @@ final class OrganizationContextFilter implements FilterInterface
         }
 
         try {
-             $user = service('authResolver')->getAuthenticatedUser();
+            $user = service('authResolver')->getAuthenticatedUser();
 
             if ($user === null || (int) $user->id <= 0) {
                 return $this->deny(
@@ -110,6 +116,12 @@ final class OrganizationContextFilter implements FilterInterface
             }
 
             return null;
+        } catch (\InvalidArgumentException) {
+            return $this->deny(
+                'ORGANIZATION_CONTEXT_INVALID',
+                'Organisasi atau unit yang dipilih tidak valid.',
+                409
+            );
         } catch (Throwable $e) {
             log_message(
                 'critical',

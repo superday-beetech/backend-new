@@ -29,7 +29,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function index(): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;
@@ -78,7 +78,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function show($id = null): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;
@@ -129,7 +129,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function create(): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;
@@ -187,7 +187,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function update($id = null): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;
@@ -254,7 +254,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function delete($id = null): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;
@@ -297,7 +297,7 @@ class OrganizationMembershipsController extends ApiController
      */
     public function indexUsers(): ResponseInterface
     {
-        $userId = $this->getUserId();
+        $userId = $this->requireUserId();
 
         if ($userId instanceof ResponseInterface) {
             return $userId;

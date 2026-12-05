@@ -114,14 +114,6 @@ final class EnforceTenantDataBoundaries extends Migration
              SET is_default = 0
              WHERE status <> 'active' AND is_default = 1"
         );
-        $this->db->query(
-            "UPDATE core_organization_membership_units mu
-             INNER JOIN core_organization_memberships m
-                ON m.id = mu.membership_id
-               AND m.organization_id = mu.organization_id
-             SET mu.is_default = 0
-             WHERE m.status <> 'active' AND mu.is_default = 1"
-        );
         $this->enforceSingleDefaultMembership();
         $this->enforceSingleDefaultUnitPerMembership();
     }
@@ -130,9 +122,8 @@ final class EnforceTenantDataBoundaries extends Migration
     {
         $duplicateMembership = $this->db->query(
             'SELECT user_id FROM core_organization_memberships
-             WHERE is_default = 1 AND status = ?
-             GROUP BY user_id HAVING COUNT(*) > 1 LIMIT 1',
-            ['active']
+             WHERE is_default = 1
+             GROUP BY user_id HAVING COUNT(*) > 1 LIMIT 1'
         )->getRowArray();
 
         if ($duplicateMembership !== null) {
@@ -142,15 +133,9 @@ final class EnforceTenantDataBoundaries extends Migration
         }
 
         $duplicateUnit = $this->db->query(
-            'SELECT mu.membership_id
-             FROM core_organization_membership_units mu
-             INNER JOIN core_organization_memberships m
-                ON m.id = mu.membership_id
-               AND m.organization_id = mu.organization_id
-             WHERE mu.is_default = 1
-               AND m.status = ?
-             GROUP BY mu.membership_id HAVING COUNT(*) > 1 LIMIT 1',
-            ['active']
+            'SELECT membership_id FROM core_organization_membership_units
+             WHERE is_default = 1
+             GROUP BY membership_id HAVING COUNT(*) > 1 LIMIT 1'
         )->getRowArray();
 
         if ($duplicateUnit !== null) {
@@ -207,8 +192,6 @@ final class EnforceTenantDataBoundaries extends Migration
     {
         $organization = $this->db->table('core_organizations')
             ->where('id', self::ORGANIZATION_ID)
-            ->where('status', 'active')
-            ->where('deleted_at', null)
             ->get()->getRowArray();
 
         if ($organization === null) {
@@ -218,8 +201,6 @@ final class EnforceTenantDataBoundaries extends Migration
         $unit = $this->db->table('core_organization_units')
             ->where('id', self::ORGANIZATION_UNIT_ID)
             ->where('organization_id', self::ORGANIZATION_ID)
-            ->where('status', 'active')
-            ->where('deleted_at', null)
             ->get()->getRowArray();
 
         if ($unit === null) {

@@ -176,11 +176,29 @@ class OrganizationContextController extends ApiController
         }
 
         try {
-            $context = $this->contextService->switchOrganization(
-                $userId,
-                $organizationId,
-                $unitId
-            );
+            $authMethod = service('authResolver')->getAuthenticationMethod();
+
+            // Token clients are stateless: validate and return the requested
+            // context, but never write it into a browser PHP session.
+            $context = $authMethod === 'token'
+                ? $this->contextService->getContextForSelection(
+                    $userId,
+                    $organizationId,
+                    $unitId
+                )
+                : $this->contextService->switchOrganization(
+                    $userId,
+                    $organizationId,
+                    $unitId
+                );
+
+            if ($context === null) {
+                return $this->apiFail(
+                    'ORGANIZATION_ACCESS_DENIED',
+                    'Organisasi atau unit tidak tersedia untuk pengguna ini.',
+                    403
+                );
+            }
 
             return $this->apiOk(
                 $context,
@@ -224,7 +242,11 @@ class OrganizationContextController extends ApiController
         }
 
         try {
-            $this->contextService->clearContext();
+            // Bearer context is request-scoped; there is no server-side
+            // organization selection to clear for token clients.
+            if (service('authResolver')->getAuthenticationMethod() === 'session') {
+                $this->contextService->clearContext();
+            }
 
             return $this->apiOk(
                 null,
@@ -246,13 +268,9 @@ class OrganizationContextController extends ApiController
      */
     private function authenticatedUserId(): int
     {
-        $user = auth()->user();
+        $user = service('authResolver')->getAuthenticatedUser();
 
-        if ($user === null) {
-            return 0;
-        }
-
-        return (int) $user->id;
+        return $user === null ? 0 : (int) $user->id;
     }
 
 }
