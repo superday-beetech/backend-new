@@ -189,7 +189,7 @@ final class OrganizationSettingsService
                     'original_name' => $file['original_name'],
                     'mime_type' => $file['mime_type'],
                     'size' => (int) $file['size'],
-                    'preview_url' => '/api/v1/core/organization-settings/files/'
+                    'preview_url' => '/api/v1/core/organization-settings/preview/'
                         . (int) $file['id'] . '/preview',
                 ];
             }
