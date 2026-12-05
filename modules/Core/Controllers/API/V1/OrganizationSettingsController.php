@@ -204,6 +204,100 @@ final class OrganizationSettingsController extends ApiController
         }
     }
 
+    /**
+     * GET /api/v1/core/organization-settings/preview/{fileId}
+     * Private image preview for the active organization setting.
+     */
+    public function preview(string $fileId): ResponseInterface
+    {
+        $id = filter_var(
+            $fileId,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        if ($id === false) {
+            return $this->apiFail(
+                'NOT_FOUND',
+                'File tidak ditemukan.',
+                404
+            );
+        }
+
+        try {
+            $file = $this->settingsService->getFileForPreview((int) $id);
+            $mime = strtolower((string) ($file['mime_type'] ?? ''));
+
+            $allowedMimeTypes = [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+                'image/gif',
+            ];
+
+            if (!in_array($mime, $allowedMimeTypes, true)) {
+                return $this->apiFail(
+                    'UNSUPPORTED_MEDIA_TYPE',
+                    'Format preview file tidak didukung.',
+                    415
+                );
+            }
+
+            $size = (int) ($file['size'] ?? 0);
+
+            if ($size < 1 || $size > 10 * 1024 * 1024) {
+                return $this->apiFail(
+                    'UNSUPPORTED_MEDIA_TYPE',
+                    'Ukuran file preview tidak valid atau terlalu besar.',
+                    415
+                );
+            }
+
+            $stream = service('storage')->readStream(
+                (string) $file['storage_key'],
+                (string) $file['disk']
+            );
+
+            if (!is_resource($stream)) {
+                throw new \RuntimeException('Storage tidak mengembalikan stream file.');
+            }
+
+            try {
+                $contents = stream_get_contents($stream, 10 * 1024 * 1024 + 1);
+            } finally {
+                fclose($stream);
+            }
+
+            if (!is_string($contents) || strlen($contents) !== $size) {
+                throw new \RuntimeException('Isi file preview tidak lengkap.');
+            }
+
+            return $this->response
+                ->setStatusCode(200)
+                ->setHeader('Content-Type', $mime)
+                ->setHeader('Content-Length', (string) strlen($contents))
+                ->setHeader('Content-Disposition', 'inline')
+                ->setHeader('Cache-Control', 'private, no-store, max-age=0')
+                ->setHeader('Pragma', 'no-cache')
+                ->setHeader('X-Content-Type-Options', 'nosniff')
+                ->setBody($contents);
+        } catch (InvalidArgumentException $e) {
+            return $this->apiFail('NOT_FOUND', 'File tidak ditemukan.', 404);
+        } catch (Throwable $e) {
+            log_message(
+                'error',
+                'Organization setting preview failed: {error}',
+                ['error' => $e->getMessage()]
+            );
+
+            return $this->apiFail(
+                'INTERNAL_SERVER_ERROR',
+                'Gagal menampilkan preview file.',
+                500
+            );
+        }
+    }
+
     private function rejectUnknownFields(
         array $data,
         array $allowedFields
