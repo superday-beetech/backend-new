@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Modules\Core\Services;
 
+use App\Repositories\StorageFileRepository;
 use CodeIgniter\HTTP\Files\UploadedFile;
 use InvalidArgumentException;
 use Modules\Core\Models\OrganizationSettingModel;
@@ -160,11 +161,131 @@ final class OrganizationSettingsService
             $type
         );
 
+        // Keep the stored value as a Storage file ID; expose preview metadata separately.
+        foreach ($settings as &$setting) {
+            if (($setting['input_type'] ?? null) !== 'file') {
+                continue;
+            }
+
+            $fileId = filter_var(
+                $setting['value'] ?? null,
+                FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1]]
+            );
+
+            if ($fileId === false) {
+                continue;
+            }
+
+            $file = $this->resolveSettingFile(
+                $setting,
+                $organizationId,
+                (int) $fileId
+            );
+
+            if ($file !== null) {
+                $setting['file'] = [
+                    'id' => (int) $file['id'],
+                    'original_name' => $file['original_name'],
+                    'mime_type' => $file['mime_type'],
+                    'size' => (int) $file['size'],
+                    'preview_url' => '/api/v1/core/organization-settings/files/'
+                        . (int) $file['id'] . '/preview',
+                ];
+            }
+        }
+        unset($setting);
+
         return [
             'organization' => $context['organization'],
             'unit' => $context['unit'],
             'settings' => $settings,
         ];
+    }
+
+    /**
+     * Resolve a file currently attached to an active organization setting.
+     *
+     * @return array<string, mixed>
+     */
+    public function getFileForPreview(int $fileId): array
+    {
+        if ($fileId < 1) {
+            throw new InvalidArgumentException('File tidak ditemukan.');
+        }
+
+        $context = $this->context();
+        $organizationId = (int) $context['organization']['id'];
+        $unitId = isset($context['unit']['id'])
+            ? (int) $context['unit']['id']
+            : null;
+
+        $settings = $this->model->getResolvedSettings(
+            $organizationId,
+            $unitId,
+            null
+        );
+
+        foreach ($settings as $setting) {
+            if (
+                ($setting['input_type'] ?? null) !== 'file'
+                || (int) ($setting['value'] ?? 0) !== $fileId
+            ) {
+                continue;
+            }
+
+            $file = $this->resolveSettingFile(
+                $setting,
+                $organizationId,
+                $fileId
+            );
+
+            if ($file !== null) {
+                return $file;
+            }
+        }
+
+        throw new InvalidArgumentException('File tidak ditemukan.');
+    }
+
+    /**
+     * Validate tenant ownership and the exact OrganizationSetting relation.
+     */
+    private function resolveSettingFile(
+        array $setting,
+        int $organizationId,
+        int $fileId
+    ): ?array {
+        $file = (new StorageFileRepository())->findActiveById($fileId);
+
+        if (
+            $file === null
+            || (int) ($file['organization_id'] ?? 0) !== $organizationId
+            || (int) ($setting['organization_id'] ?? 0) !== $organizationId
+        ) {
+            return null;
+        }
+
+        $settingId = (int) ($setting['id'] ?? 0);
+
+        if ($settingId < 1) {
+            return null;
+        }
+
+        $relations = service('storage')->getRelations($fileId);
+
+        foreach ($relations as $relation) {
+            if (
+                ($relation['module'] ?? null) === 'Core'
+                && ($relation['entity_type'] ?? null) === 'OrganizationSetting'
+                && (string) ($relation['entity_id'] ?? '') === (string) $settingId
+                && ($relation['purpose'] ?? null) === 'organization_setting'
+            ) {
+                return $file;
+            }
+        }
+
+        return null;
     }
 
     public function save(
