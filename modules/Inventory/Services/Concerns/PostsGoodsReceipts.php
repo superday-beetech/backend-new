@@ -6,6 +6,7 @@ namespace Modules\Inventory\Services\Concerns;
 
 use CodeIgniter\Database\Exceptions\DatabaseException;
 use Modules\Core\Exceptions\DomainException;
+use Modules\Core\Services\OrganizationPolicyService;
 use RuntimeException;
 use Throwable;
 
@@ -27,8 +28,7 @@ use Throwable;
  *  - Status PO dicek ulang saat posting.
  *  - bcmath (string desimal) untuk semua qty & harga; sisa pembulatan masuk batch terakhir
  *    sehingga total batch dalam satuan dasar == quantity_base item.
- *  - expired_at wajib dan harus setelah received_date.
- *  - batch_number duplikat (dalam payload atau sudah ada untuk produk yang sama) ditolak (409).
+ *  - Kebijakan expiry dan penggunaan ulang nomor batch mengikuti settings organisasi.
  *  - key batch_breakdown yang bukan item GR ini ditolak.
  *  - DomainException (404/409/422) menggantikan RuntimeException polos.
  *  - Hasil commit dicek.
@@ -44,10 +44,16 @@ trait PostsGoodsReceipts
     ): array {
         $tenant = $this->currentTenant();
 
-        // Validasi struktur payload dulu (tanpa DB, tanpa lock).
-        $breakdown = $this->grNormalizeBreakdown($batchBreakdown);
+        // Kebijakan dibaca dari settings organisasi, bukan dari input frontend.
+        $policies = (new OrganizationPolicyService())->resolve((int) $tenant['organization_id']);
 
-        return $this->grTransactional(function () use ($receiptId, $breakdown, $userId, $tenant): array {
+        // Validasi struktur payload dulu (tanpa DB, tanpa lock).
+        $breakdown = $this->grNormalizeBreakdown(
+            $batchBreakdown,
+            $policies['inventory']['require_expiry_date']
+        );
+
+        return $this->grTransactional(function () use ($receiptId, $breakdown, $userId, $tenant, $policies): array {
             // Resolve PO induk tanpa me-lock GR lebih dulu.
             // Relasi GR -> PO tidak berubah setelah draft dibuat.
             $reference = $this->db->table('goods_receipts')
@@ -217,7 +223,10 @@ trait PostsGoodsReceipts
                 $posted = bcadd((string) $poItem['posted_quantity_base'], '0', 3);
                 $total = bcadd($posted, $currentReceived[$poItemId] ?? '0', 3);
 
-                if (bccomp($total, $ordered, 3) > 0) {
+                if (
+                    bccomp($total, $ordered, 3) > 0
+                    && ! $policies['procurement']['allow_over_receipt']
+                ) {
                     throw DomainException::conflict(
                         "Jumlah penerimaan pada PO item {$poItemId} melebihi jumlah pesanan."
                     );
@@ -225,6 +234,12 @@ trait PostsGoodsReceipts
 
                 if (bccomp($total, $ordered, 3) < 0) {
                     $allReceived = false;
+
+                    if (! $policies['procurement']['allow_partial_receipts']) {
+                        throw DomainException::conflict(
+                            "Penerimaan bertahap tidak diizinkan oleh kebijakan organisasi (PO item {$poItemId})."
+                        );
+                    }
                 }
             }
 
@@ -277,7 +292,7 @@ trait PostsGoodsReceipts
                     }
                     $seenBatches[$dedupeKey] = true;
 
-                    if ($row['expired_at'] <= $receivedDate) {
+                    if ($row['expired_at'] !== null && $row['expired_at'] <= $receivedDate) {
                         throw DomainException::validation(
                             "Tanggal kedaluwarsa batch {$batchNumber} harus setelah tanggal penerimaan."
                         );
@@ -290,7 +305,10 @@ trait PostsGoodsReceipts
                         ->where('batch_number', $batchNumber)
                         ->first();
 
-                    if ($existing) {
+                    if (
+                        $existing
+                        && ! $policies['inventory']['allow_repeated_batch_number']
+                    ) {
                         throw DomainException::conflict(
                             "Nomor batch {$batchNumber} untuk produk ID {$productId} sudah ada."
                         );
@@ -431,7 +449,7 @@ trait PostsGoodsReceipts
     /**
      * @return array<int, list<array{batch_number:string, expired_at:string, quantity:string}>>
      */
-    private function grNormalizeBreakdown(array $breakdown): array
+    private function grNormalizeBreakdown(array $breakdown, bool $requireExpiryDate = true): array
     {
         if ($breakdown === []) {
             throw DomainException::validation('Rincian batch wajib diisi.');
@@ -466,9 +484,16 @@ trait PostsGoodsReceipts
                 $batchNumber = trim($batchNumber);
 
                 $expiredAt = $row['expired_at'] ?? null;
-                if (!is_string($expiredAt) || !$this->grIsValidDate($expiredAt)) {
+                if ($expiredAt === '' || $expiredAt === null) {
+                    if ($requireExpiryDate) {
+                        throw DomainException::validation(
+                            "Tanggal kedaluwarsa batch {$batchNumber} wajib diisi (format YYYY-MM-DD)."
+                        );
+                    }
+                    $expiredAt = null;
+                } elseif (!is_string($expiredAt) || !$this->grIsValidDate($expiredAt)) {
                     throw DomainException::validation(
-                        "Tanggal kedaluwarsa batch {$batchNumber} wajib diisi (format YYYY-MM-DD)."
+                        "Tanggal kedaluwarsa batch {$batchNumber} tidak valid (format YYYY-MM-DD)."
                     );
                 }
 
