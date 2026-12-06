@@ -61,6 +61,7 @@ class PurchaseApiController extends ApiController
             ->where('po.id', $id)
             ->where('po.organization_id', $tenant['organization_id'])
             ->where('po.organization_unit_id', $tenant['organization_unit_id'])
+            ->where('po.deleted_at', null)
             ->get()
             ->getRowArray();
 
@@ -115,7 +116,8 @@ class PurchaseApiController extends ApiController
                 ->select(['po.*', 's.name AS supplier_name'])
                 ->join('suppliers s', 's.id = po.supplier_id AND s.organization_id = po.organization_id', 'left')
                 ->where('po.organization_id', $tenant['organization_id'])
-                ->where('po.organization_unit_id', $tenant['organization_unit_id']);
+                ->where('po.organization_unit_id', $tenant['organization_unit_id'])
+                ->where('po.deleted_at', null);
 
             $search = trim((string) $this->request->getGet('search'));
             if ($search !== '') {
