@@ -11,6 +11,8 @@ class PurchaseOrderModel extends MasterModel
     protected $table = 'purchase_orders';
 
     protected $allowedFields = [
+    'organization_id',
+    'organization_unit_id',
     'order_number',
     'supplier_id',
     'purchase_mode',
@@ -27,4 +29,6 @@ class PurchaseOrderModel extends MasterModel
 ];
 
     protected $useTimestamps = true;
+    protected $useSoftDeletes = true;
+    protected $deletedField = 'deleted_at';
 }
