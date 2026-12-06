@@ -268,9 +268,9 @@ class GoodsReceiptApiController extends ApiController
                 );
             }
 
-            if (!in_array($purchaseOrder['status'], ['draft', 'approved', 'ordered', 'partial'], true)) {
+            if (!in_array($purchaseOrder['status'], ['approved', 'ordered', 'partial'], true)) {
                 throw new RuntimeException(
-                    'Purchase Order tidak dapat menerima barang dengan status saat ini.'
+                    'Goods Receipt hanya dapat dibuat dari Purchase Order yang sudah disetujui atau dipesan.'
                 );
             }
 
