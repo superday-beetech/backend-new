@@ -28,7 +28,7 @@ use Throwable;
  *  - Status PO dicek ulang saat posting.
  *  - bcmath (string desimal) untuk semua qty & harga; sisa pembulatan masuk batch terakhir
  *    sehingga total batch dalam satuan dasar == quantity_base item.
- *  - Kebijakan expiry dan penggunaan ulang nomor batch mengikuti settings organisasi.
+ *  - Kebijakan expiry, penerimaan bertahap, over-receipt, dan nomor batch mengikuti settings organisasi.
  *  - key batch_breakdown yang bukan item GR ini ditolak.
  *  - DomainException (404/409/422) menggantikan RuntimeException polos.
  *  - Hasil commit dicek.
@@ -129,6 +129,19 @@ trait PostsGoodsReceipts
             if ($items === []) {
                 throw DomainException::conflict('Goods Receipt belum memiliki item.');
             }
+
+            // Serialisasi validasi batch lintas PO untuk produk yang sama.
+            // ID diurutkan agar transaksi multi-produk mengambil lock konsisten.
+            $productIds = array_values(array_unique(array_map(
+                static fn (array $item): int => (int) $item['product_id'],
+                $items
+            )));
+            sort($productIds, SORT_NUMERIC);
+            $productPlaceholders = implode(',', array_fill(0, count($productIds), '?'));
+            $this->db->query(
+                "SELECT id FROM products WHERE id IN ({$productPlaceholders}) ORDER BY id ASC FOR UPDATE",
+                $productIds
+            )->getResultArray();
 
             // Key batch_breakdown harus item GR ini; key asing ditolak (bukan diabaikan diam-diam).
             $itemIds = array_map(static fn (array $i): int => (int) $i['id'], $items);
@@ -447,7 +460,7 @@ trait PostsGoodsReceipts
      * ----------------------------------------------------------------- */
 
     /**
-     * @return array<int, list<array{batch_number:string, expired_at:string, quantity:string}>>
+     * @return array<int, list<array{batch_number:string, expired_at:?string, quantity:string}>>
      */
     private function grNormalizeBreakdown(array $breakdown, bool $requireExpiryDate = true): array
     {
