@@ -10,6 +10,7 @@ use App\Libraries\Pagination\Pagination;
 use Modules\Core\Models\OrganizationMembershipModel;
 use Modules\Core\Models\OrganizationModel;
 use Modules\Core\Services\OrganizationService;
+use Modules\Core\Services\OrganizationPolicyService;
 use RuntimeException;
 use Throwable;
 
@@ -18,12 +19,14 @@ class OrganizationsController extends ApiController
     private OrganizationModel $organizations;
     private OrganizationMembershipModel $memberships;
     private OrganizationService $organizationService;
+    private OrganizationPolicyService $organizationPolicyService;
 
     public function __construct()
     {
         $this->organizations       = new OrganizationModel();
         $this->memberships         = new OrganizationMembershipModel();
         $this->organizationService = new OrganizationService();
+        $this->organizationPolicyService = new OrganizationPolicyService();
     }
 
     /**
@@ -344,6 +347,47 @@ class OrganizationsController extends ApiController
                 'Body request tidak valid.',
                 400
             );
+        }
+
+        // Kebijakan bisnis dikirim terpisah dari perubahan profil organisasi
+        // agar tidak terjadi partial update lintas transaksi.
+        if (array_key_exists('policies', $input)) {
+            if (count($input) !== 1 || ! is_array($input['policies'])) {
+                return $this->apiFail(
+                    'INVALID_POLICY_PAYLOAD',
+                    'Payload policies harus dikirim sebagai objek tersendiri.',
+                    422
+                );
+            }
+
+            try {
+                $policies = $this->organizationPolicyService->update(
+                    $userId,
+                    $id,
+                    $input['policies']
+                );
+
+                return $this->apiOk(
+                    ['organization_id' => $id, 'policies' => $policies],
+                    'Kebijakan organisasi berhasil diperbarui.'
+                );
+            } catch (RuntimeException $e) {
+                return $this->apiFail(
+                    'INVALID_ORGANIZATION_POLICY',
+                    $e->getMessage(),
+                    422
+                );
+            } catch (Throwable $e) {
+                log_message('error', '[Organization:policies] {message}', [
+                    'message' => $e->getMessage(),
+                ]);
+
+                return $this->apiFail(
+                    'INTERNAL_ERROR',
+                    'Gagal memperbarui kebijakan organisasi.',
+                    500
+                );
+            }
         }
 
         $allowed = [
