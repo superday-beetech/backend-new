@@ -185,7 +185,7 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->respondError('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
@@ -321,7 +321,7 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->respondError('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
@@ -413,7 +413,7 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->respondError('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
