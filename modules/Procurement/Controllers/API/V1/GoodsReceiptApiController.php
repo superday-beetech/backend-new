@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Modules\Procurement\Controllers\API\V1;
 
 use App\Core\ApiController;
+use App\Enum\ApiErrorCode;
+use CodeIgniter\HTTP\ResponseInterface;
 use Config\Database;
 use DateTimeImmutable;
 use Modules\Core\Config\DatabaseConnect;
@@ -43,6 +45,18 @@ class GoodsReceiptApiController extends ApiController
 
         $this->goodsReceiptModel = new GoodsReceiptModel();
         $this->goodsReceiptItemModel = new GoodsReceiptItemModel();
+    }
+
+    /**
+     * Adapter lokal untuk meneruskan error ke kontrak RFC 9457 ApiController.
+     */
+    private function respondError(string $message, int $status): ResponseInterface
+    {
+        return $this->apiFail(
+            ApiErrorCode::fromHttpStatus($status),
+            $message,
+            statusOverride: $status
+        );
     }
 
     private function currentTenant(): array
@@ -124,7 +138,7 @@ class GoodsReceiptApiController extends ApiController
             ->get()
             ->getResultArray();
 
-        return $this->successResponse([
+        return $this->apiOk([
             'items' => $receipts,
             'pagination' => [
                 'page' => $page,
@@ -144,7 +158,7 @@ class GoodsReceiptApiController extends ApiController
         ]);
 
         if ($id === false) {
-            return $this->errorResponse('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Goods Receipt tidak valid.', 400);
         }
 
         try {
@@ -175,7 +189,7 @@ class GoodsReceiptApiController extends ApiController
                 ->getRowArray();
 
             if (! $receipt) {
-                return $this->errorResponse('Goods Receipt tidak ditemukan.', 404);
+                return $this->respondError('Goods Receipt tidak ditemukan.', 404);
             }
 
             $items = $this->db->table('goods_receipt_items gri')
@@ -207,7 +221,7 @@ class GoodsReceiptApiController extends ApiController
 
             $receipt['items'] = $items;
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $receipt,
                 'Detail Goods Receipt berhasil diambil.'
             );
@@ -217,7 +231,7 @@ class GoodsReceiptApiController extends ApiController
                 '[' . __METHOD__ . '] ' . $e->getMessage()
             );
 
-            return $this->errorResponse('Gagal mengambil detail Goods Receipt.', 500);
+            return $this->respondError('Gagal mengambil detail Goods Receipt.', 500);
         }
     }
 
@@ -246,7 +260,7 @@ class GoodsReceiptApiController extends ApiController
         $data = $this->getRequestData();
 
         if ($data === null) {
-            return $this->errorResponse('Payload JSON tidak valid.', 400);
+            return $this->respondError('Payload JSON tidak valid.', 400);
         }
 
         try {
@@ -369,7 +383,7 @@ class GoodsReceiptApiController extends ApiController
                 ->where('goods_receipt_id', $receiptId)
                 ->findAll();
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $receipt,
                 'Goods Receipt berhasil dibuat sebagai draft.',
                 201
@@ -377,7 +391,7 @@ class GoodsReceiptApiController extends ApiController
         } catch (RuntimeException $e) {
             $this->db->transRollback();
 
-            return $this->errorResponse(
+            return $this->respondError(
                 $e->getMessage(),
                 422
             );
@@ -386,7 +400,7 @@ class GoodsReceiptApiController extends ApiController
 
             log_message('error', '[ProcurementApiController::createGoodsReceipt] ' . $e->getMessage());
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Terjadi kesalahan saat membuat Goods Receipt.',
                 500
             );
@@ -423,19 +437,19 @@ class GoodsReceiptApiController extends ApiController
             ]);
 
             if ($id === false) {
-                return $this->errorResponse('ID Goods Receipt tidak valid.', 400);
+                return $this->respondError('ID Goods Receipt tidak valid.', 400);
             }
 
             $data = $this->getRequestData();
 
             if ($data === null) {
-                return $this->errorResponse('Payload JSON tidak valid.', 400);
+                return $this->respondError('Payload JSON tidak valid.', 400);
             }
 
             $batchBreakdown = $data['batch_breakdown'] ?? null;
 
             if (!is_array($batchBreakdown) || empty($batchBreakdown)) {
-                return $this->errorResponse(
+                return $this->respondError(
                     'Rincian batch wajib diisi.',
                     422
                 );
@@ -447,19 +461,19 @@ class GoodsReceiptApiController extends ApiController
                 (int) auth()->id()
             );
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $result,
                 'Goods Receipt berhasil diposting. Stok dan batch berhasil dicatat.'
             );
         } catch (RuntimeException $e) {
-            return $this->errorResponse(
+            return $this->respondError(
                 $e->getMessage(),
                 422
             );
         } catch (Throwable $e) {
             log_message('error', '[ProcurementApiController::postGoodsReceipt] ' . $e->getMessage());
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Terjadi kesalahan saat mem-posting Goods Receipt.',
                 500
             );
