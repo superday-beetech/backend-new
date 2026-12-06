@@ -14,4 +14,13 @@ class ApiRouter extends DynamicRouterBase
 
     protected string $defaultController = 'InventoryApiController';
 
+    protected array $customActions = [
+        'InventoryApiController' => [
+            'save-stock-opname',
+            'post-stock-opname',
+            'apply-product-recall',
+            'close-product-recall',
+        ],
+    ];
+
 }

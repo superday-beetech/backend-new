@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Modules\Procurement\Controllers\API\V1;
 
 use App\Core\ApiController;
+use App\Enum\ApiErrorCode;
 use Config\Database;
+use CodeIgniter\HTTP\ResponseInterface;
 use Modules\Core\Config\DatabaseConnect;
 use Modules\Core\Services\OrganizationContextService;
 use Modules\Procurement\Models\PurchaseOrderItemModel;
@@ -39,6 +41,18 @@ class PurchaseApiController extends ApiController
         $this->purchaseOrderModel = new PurchaseOrderModel();
         $this->purchaseOrderItemModel = new PurchaseOrderItemModel();
 
+    }
+
+    /**
+     * Adapter error agar seluruh endpoint memakai kontrak ApiController (RFC 9457).
+     */
+    private function respondError(string $message, int $status): ResponseInterface
+    {
+        return $this->apiFail(
+            ApiErrorCode::fromHttpStatus($status),
+            $message,
+            statusOverride: $status
+        );
     }
 
     private function currentTenant(): array
@@ -132,7 +146,7 @@ class PurchaseApiController extends ApiController
                 ->get()
                 ->getResultArray();
 
-            return $this->successResponse(
+            return $this->apiOk(
                 [
                     'items' => $orders,
                     'pagination' => [
@@ -152,7 +166,7 @@ class PurchaseApiController extends ApiController
                 '[ProcurementApiController::purchaseOrders] ' . $e->getMessage()
             );
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Gagal mengambil data Purchase Order.',
                 500
             );
@@ -171,7 +185,7 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->errorResponse('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
@@ -192,7 +206,7 @@ class PurchaseApiController extends ApiController
                 ->getRowArray();
 
             if (!$order) {
-                return $this->errorResponse(
+                return $this->respondError(
                     'Purchase Order tidak ditemukan.',
                     404
                 );
@@ -237,7 +251,7 @@ class PurchaseApiController extends ApiController
 
             $order['items'] = $items;
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $order,
                 'Detail Purchase Order berhasil diambil.'
             );
@@ -247,7 +261,7 @@ class PurchaseApiController extends ApiController
                 '[ProcurementApiController::purchaseOrderDetail] ' . $e->getMessage()
             );
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Gagal mengambil detail Purchase Order.',
                 500
             );
@@ -263,7 +277,7 @@ class PurchaseApiController extends ApiController
             $data = $this->getRequestData();
 
             if ($data === null) {
-                return $this->errorResponse('Payload JSON tidak valid.', 400);
+                return $this->respondError('Payload JSON tidak valid.', 400);
             }
 
             $orderId = $this->procurementService->createPurchaseOrder(
@@ -277,20 +291,20 @@ class PurchaseApiController extends ApiController
                 ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->find($orderId);
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $order,
                 'Purchase Order berhasil dibuat.',
                 201
             );
         } catch (RuntimeException $e) {
-            return $this->errorResponse(
+            return $this->respondError(
                 $e->getMessage(),
                 422
             );
         } catch (Throwable $e) {
             log_message('error', '[ProcurementApiController::createPurchaseOrder] ' . $e->getMessage());
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Terjadi kesalahan saat membuat Purchase Order.',
                 500
             );
@@ -307,14 +321,14 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->errorResponse('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
             $data = $this->getRequestData();
 
             if ($data === null) {
-                return $this->errorResponse('Payload JSON tidak valid.', 400);
+                return $this->respondError('Payload JSON tidak valid.', 400);
             }
 
             $this->procurementService->updatePurchaseOrder(
@@ -329,12 +343,12 @@ class PurchaseApiController extends ApiController
                 ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->find($id);
 
-            return $this->successResponse(
+            return $this->apiOk(
                 $order,
                 'Purchase Order berhasil diperbarui.'
             );
         } catch (RuntimeException $e) {
-            return $this->errorResponse(
+            return $this->respondError(
                 $e->getMessage(),
                 422
             );
@@ -344,10 +358,48 @@ class PurchaseApiController extends ApiController
                 '[ProcurementApiController::updatePurchaseOrder] ' . $e->getMessage()
             );
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Terjadi kesalahan saat memperbarui Purchase Order.',
                 500
             );
+        }
+    }
+
+    /**
+     * POST /api/v1/procurement/purchase-api/approve/{id}
+     * Transisi draft -> approved.
+     */
+    public function approve($id = null)
+    {
+        $id = filter_var($id, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+
+        if ($id === false) {
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
+        }
+
+        try {
+            $this->procurementService->approvePurchaseOrder(
+                $id,
+                (int) auth()->id()
+            );
+
+            $tenant = $this->currentTenant();
+            $order = $this->purchaseOrderModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($id);
+
+            return $this->apiOk(
+                $order,
+                'Purchase Order berhasil disetujui.'
+            );
+        } catch (RuntimeException $e) {
+            return $this->respondError($e->getMessage(), 422);
+        } catch (Throwable $e) {
+            log_message('error', '[PurchaseApiController::approve] ' . $e->getMessage());
+            return $this->respondError('Terjadi kesalahan saat menyetujui Purchase Order.', 500);
         }
     }
 
@@ -361,18 +413,18 @@ class PurchaseApiController extends ApiController
             ]);
 
         if ($id === false) {
-            return $this->errorResponse('ID Goods Receipt tidak valid.', 400);
+            return $this->respondError('ID Purchase Order tidak valid.', 400);
         }
 
         try {
             $this->procurementService->deletePurchaseOrder($id);
 
-            return $this->successResponse(
+            return $this->apiOk(
                 null,
                 'Purchase Order berhasil dihapus.'
             );
         } catch (RuntimeException $e) {
-            return $this->errorResponse(
+            return $this->respondError(
                 $e->getMessage(),
                 422
             );
@@ -382,7 +434,7 @@ class PurchaseApiController extends ApiController
                 '[ProcurementApiController::deletePurchaseOrder] ' . $e->getMessage()
             );
 
-            return $this->errorResponse(
+            return $this->respondError(
                 'Terjadi kesalahan saat menghapus Purchase Order.',
                 500
             );

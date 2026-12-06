@@ -96,11 +96,24 @@ class FinanceService
                     );
                 }
 
+                // Utang supplier berasal dari barang yang sudah diterima dan diposting,
+                // bukan dari nilai komitmen Purchase Order.
+                $payableAmount = $this->getSupplierPayableAmount(
+                    $purchaseOrderId,
+                    $tenant
+                );
+
+                if ($payableAmount <= 0) {
+                    throw new RuntimeException(
+                        'Belum ada Goods Receipt yang diposting untuk Purchase Order ini.'
+                    );
+                }
+
                 $this->validateOutstanding(
                     'supplier_payments',
                     'purchase_order_id',
                     $purchaseOrderId,
-                    (float) $order['total_amount'],
+                    $payableAmount,
                     (float) $data['amount']
                 );
             }
@@ -388,41 +401,98 @@ class FinanceService
             ];
         }
 
-        $config = [
-            'supplier' => ['table' => 'supplier_payments', 'column' => 'purchase_order_id',    'header' => 'purchase_orders'],
-            'customer' => ['table' => 'customer_payments', 'column' => 'distribution_order_id', 'header' => 'distribution_orders'],
-        ];
+        if ($type === 'supplier') {
+            $order = $this->db->table('purchase_orders')
+                ->where('id', $referenceId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->get()
+                ->getRowArray();
 
-        if (!isset($config[$type])) {
+            if (!$order) {
+                throw new RuntimeException('Purchase Order tidak ditemukan.');
+            }
+
+            $total = $this->getSupplierPayableAmount($referenceId, $tenant);
+            $paidRow = $this->db->table('supplier_payments')
+                ->selectSum('amount', 'total_paid')
+                ->where('purchase_order_id', $referenceId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->get()
+                ->getRowArray();
+
+            $paid = (float) ($paidRow['total_paid'] ?? 0);
+
+            return [
+                'total_amount' => $total,
+                'paid_amount' => $paid,
+                'outstanding_amount' => max(0, round($total - $paid, 2)),
+            ];
+        }
+
+        if ($type !== 'customer') {
             throw new RuntimeException('Jenis tagihan tidak valid.');
         }
 
-        $item   = $config[$type];
-        $header = $this->db->table($item['header'])
+        $order = $this->db->table('distribution_orders')
             ->where('id', $referenceId)
             ->where('organization_id', $tenant['organization_id'])
             ->where('organization_unit_id', $tenant['organization_unit_id'])
-            ->get()->getRowArray();
+            ->get()
+            ->getRowArray();
 
-        if (!$header) {
+        if (!$order) {
             throw new RuntimeException('Dokumen tagihan tidak ditemukan.');
         }
 
-        $paidRow = $this->db->table($item['table'])
+        $paidRow = $this->db->table('customer_payments')
             ->selectSum('amount', 'total_paid')
-            ->where($item['column'], $referenceId)
+            ->where('distribution_order_id', $referenceId)
             ->where('organization_id', $tenant['organization_id'])
             ->where('organization_unit_id', $tenant['organization_unit_id'])
-            ->get()->getRowArray();
+            ->get()
+            ->getRowArray();
 
-        $total = (float) $header['total_amount'];
-        $paid  = (float) ($paidRow['total_paid'] ?? 0);
+        $total = (float) $order['total_amount'];
+        $paid = (float) ($paidRow['total_paid'] ?? 0);
 
         return [
-            'total_amount'       => $total,
-            'paid_amount'        => $paid,
+            'total_amount' => $total,
+            'paid_amount' => $paid,
             'outstanding_amount' => max(0, round($total - $paid, 2)),
         ];
+    }
+
+    /**
+     * Total kewajiban supplier berdasarkan harga aktual dari Goods Receipt
+     * yang sudah diposting. quantity_received dan unit_cost memakai satuan
+     * transaksi yang sama pada goods_receipt_items.
+     *
+     * @param array{organization_id:int,organization_unit_id:int} $tenant
+     */
+    private function getSupplierPayableAmount(
+        int $purchaseOrderId,
+        array $tenant
+    ): float {
+        $row = $this->db->query(
+            'SELECT COALESCE(SUM(gri.quantity_received * gri.unit_cost), 0) AS payable_amount
+             FROM goods_receipts gr
+             INNER JOIN goods_receipt_items gri
+                ON gri.goods_receipt_id = gr.id
+             WHERE gr.purchase_order_id = ?
+               AND gr.status = ?
+               AND gr.organization_id = ?
+               AND gr.organization_unit_id = ?',
+            [
+                $purchaseOrderId,
+                'posted',
+                $tenant['organization_id'],
+                $tenant['organization_unit_id'],
+            ]
+        )->getRowArray();
+
+        return round((float) ($row['payable_amount'] ?? 0), 2);
     }
 
     /**

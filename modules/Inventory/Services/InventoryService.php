@@ -990,27 +990,24 @@ class InventoryService
         $this->db->transBegin();
 
         try {
-            // 1. Lock Goods Receipt.
-            $receipt = $this->db->query(
-                'SELECT * FROM goods_receipts
-                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
-                 FOR UPDATE',
-                [$receiptId, $tenant['organization_id'], $tenant['organization_unit_id']]
-            )->getRowArray();
+            // Resolve parent PO without locking the child receipt first.
+            // The receipt-to-PO relation is immutable after draft creation.
+            $receiptReference = $this->db->table('goods_receipts')
+                ->select('id, purchase_order_id')
+                ->where('id', $receiptId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->get()
+                ->getRowArray();
 
-            if (!$receipt) {
+            if (!$receiptReference) {
                 throw new RuntimeException('Goods Receipt tidak ditemukan.');
             }
 
-            if ($receipt['status'] !== 'draft') {
-                throw new RuntimeException(
-                    'Goods Receipt harus berstatus draft.'
-                );
-            }
+            $purchaseOrderId = (int) $receiptReference['purchase_order_id'];
 
-            $purchaseOrderId = (int) $receipt['purchase_order_id'];
-
-            // 2. Lock Purchase Order.
+            // Global lock order: purchase_orders -> purchase_order_items
+            // -> goods_receipts -> goods_receipt_items.
             $purchaseOrder = $this->db->query(
                 'SELECT * FROM purchase_orders
                  WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
@@ -1022,11 +1019,41 @@ class InventoryService
                 throw new RuntimeException('Purchase Order tidak ditemukan.');
             }
 
-            // 3. Lock Goods Receipt Items.
+            // Lock PO lines before either receipt header or receipt lines.
+            $lockedPoItems = $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$purchaseOrderId]
+            )->getResultArray();
+
+            if ($lockedPoItems === []) {
+                throw new RuntimeException('Purchase Order belum memiliki item.');
+            }
+
+            // Lock Goods Receipt only after the PO aggregate has been locked.
+            $receipt = $this->db->query(
+                'SELECT * FROM goods_receipts
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$receiptId, $tenant['organization_id'], $tenant['organization_unit_id']]
+            )->getRowArray();
+
+            if (!$receipt || (int) $receipt['purchase_order_id'] !== $purchaseOrderId) {
+                throw new RuntimeException('Goods Receipt tidak ditemukan atau relasi PO berubah.');
+            }
+
+            if ($receipt['status'] !== 'draft') {
+                throw new RuntimeException('Goods Receipt harus berstatus draft.');
+            }
+
+            // Finally lock receipt lines.
             $items = $this->db->query(
                 'SELECT * FROM goods_receipt_items
-             WHERE goods_receipt_id = ?
-             FOR UPDATE',
+                 WHERE goods_receipt_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
                 [$receiptId]
             )->getResultArray();
 
@@ -1070,6 +1097,10 @@ class InventoryService
                     0
                 ) AS posted_quantity_base
              FROM purchase_order_items poi
+             INNER JOIN purchase_orders po
+                ON po.id = poi.purchase_order_id
+               AND po.organization_id = ?
+               AND po.organization_unit_id = ?
              LEFT JOIN goods_receipt_items gri
                 ON gri.purchase_order_item_id = poi.id
              LEFT JOIN goods_receipts gr
@@ -1077,16 +1108,14 @@ class InventoryService
                AND gr.organization_id = ?
                AND gr.organization_unit_id = ?
              WHERE poi.purchase_order_id = ?
-               AND poi.organization_id = ?
-               AND poi.organization_unit_id = ?
              GROUP BY poi.id, poi.quantity_base',
                 [
                     $receiptId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
-                    $purchaseOrderId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
+                    $purchaseOrderId,
                 ]
             )->getResultArray();
 

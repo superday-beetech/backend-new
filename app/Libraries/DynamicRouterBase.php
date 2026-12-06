@@ -51,6 +51,13 @@ abstract class DynamicRouterBase extends Controller
     protected string $moduleNamespace = '';
     protected string $defaultController = '';
 
+    /**
+     * Custom actions yang membutuhkan parameter ID, misalnya approve/{id}.
+     *
+     * @var array<string, list<string>>
+     */
+    protected array $customActions = [];
+
     /** @var bool Aktif/nonaktif module */
     protected bool $enabled = true;
 
@@ -143,7 +150,8 @@ abstract class DynamicRouterBase extends Controller
             $request,
             $this->methodPolicy,
             $this->controllerClasses,
-            $this->defaultController
+            $this->defaultController,
+            $this->customActions
         );
 
         // 5. Autentikasi.
