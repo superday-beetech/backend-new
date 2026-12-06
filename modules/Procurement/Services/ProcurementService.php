@@ -363,6 +363,15 @@ class ProcurementService
                 );
             }
 
+            // Lock existing PO lines after the PO header to preserve global lock order.
+            $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$orderId]
+            )->getResultArray();
+
             // PO yang sudah memiliki penerimaan barang tidak boleh diedit.
             $receiptExists = $this->db->table('goods_receipts')
                 ->where('organization_id', $tenant['organization_id'])
@@ -582,6 +591,15 @@ class ProcurementService
                     'Hanya Purchase Order berstatus draft yang dapat dihapus.'
                 );
             }
+
+            // Lock PO lines after the header before checking/deleting child records.
+            $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$orderId]
+            )->getResultArray();
 
             $receiptExists = $this->db->table('goods_receipts')
                 ->where('organization_id', $tenant['organization_id'])
