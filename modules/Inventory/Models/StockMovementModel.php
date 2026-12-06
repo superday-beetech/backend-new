@@ -11,18 +11,21 @@ class StockMovementModel extends MasterModel
     protected $table = 'stock_movements';
 
     protected $allowedFields = [
-        'product_id',
-        'batch_id',
-        'movement_date',
-        'movement_type',
-        'reference_type',
-        'reference_id',
-        'quantity_in',
-        'quantity_out',
-        'unit_cost',
-        'notes',
-        'created_by',
-    ];
+    'product_id',
+    'organization_id',
+    'organization_unit_id',
+    'batch_id',
+    'movement_date',
+    'movement_type',
+    'reference_type',
+    'reference_id',
+    'quantity_in',
+    'quantity_out',
+    'unit_cost',
+    'notes',
+    'created_by',
+    'created_at',
+];
 
     protected $useTimestamps = false;
 
