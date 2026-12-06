@@ -27,10 +27,10 @@ class Database extends Config
 
     public array $default = [
         'DSN'          => '',
-        'hostname'     => getenv('DB_HOST') ?: 'localhost',
-        'username'     => getenv('DB_USER') ?: 'root',
-        'password'     => getenv('DB_PASS') ?: '',
-        'database'     => getenv('DB_NAME') ?: 'cakra',
+        'hostname'     => 'localhost',
+        'username'     => 'root',
+        'password'     => '',
+        'database'     => 'cakra',
         'DBDriver'     => 'MySQLi',
         'DBPrefix'     => '',
         'pConnect'     => false,
@@ -52,12 +52,27 @@ class Database extends Config
         ],
     ];
 
+    public function __construct()
+    {
+        parent::__construct();
+
+        $this->default['hostname'] = getenv('DB_HOST') ?: 'localhost';
+        $this->default['username'] = getenv('DB_USER') ?: 'root';
+        $this->default['password'] = getenv('DB_PASS') ?: '';
+        $this->default['database'] = getenv('DB_NAME') ?: 'cakra';
+
+        $this->apps['hostname'] = getenv('DB_APPS_HOST') ?: (getenv('DB_HOST') ?: 'localhost');
+        $this->apps['username'] = getenv('DB_APPS_USER') ?: (getenv('DB_USER') ?: 'root');
+        $this->apps['password'] = getenv('DB_APPS_PASS') ?: (getenv('DB_PASS') ?: '');
+        $this->apps['database'] = getenv('DB_APPS_NAME') ?: 'cakra_apps';
+    }
+
     public array $apps = [
         'DSN'          => '',
-        'hostname'     => getenv('DB_APPS_HOST') ?: (getenv('DB_HOST') ?: 'localhost'),
-        'username'     => getenv('DB_APPS_USER') ?: (getenv('DB_USER') ?: 'root'),
-        'password'     => getenv('DB_APPS_PASS') ?: (getenv('DB_PASS') ?: ''),
-        'database'     => getenv('DB_APPS_NAME') ?: 'cakra_apps',
+        'hostname'     => 'localhost',
+        'username'     => 'root',
+        'password'     => '',
+        'database'     => 'cakra_apps',
         'DBDriver'     => 'MySQLi',
         'DBPrefix'     => '',
         'pConnect'     => false,
