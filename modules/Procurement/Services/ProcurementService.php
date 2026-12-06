@@ -730,10 +730,6 @@ class ProcurementService
         }
     }
 
-    /**
-     * ASUMSI: tabel suppliers punya kolom organization_id.
-     * Jika supplier adalah katalog global, hapus filter organization_id.
-     */
     private function assertSupplierExists(int $supplierId, array $tenant): void
     {
         $supplier = $this->supplierModel
