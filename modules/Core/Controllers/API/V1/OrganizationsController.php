@@ -159,6 +159,8 @@ class OrganizationsController extends ApiController
                 );
             }
 
+            $membership['policies'] = $this->organizationPolicyService->resolve($id);
+
             return $this->apiOk(
                 $membership,
                 'Detail organisasi berhasil diambil.'
