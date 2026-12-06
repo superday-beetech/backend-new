@@ -134,7 +134,6 @@ class ProcurementService
                     'unit_cost'         => $unitCost,
                     'discount_amount'   => $discount,
                     'subtotal'          => $lineSubtotal,
-                    'purchase_mode'     => $data['purchase_mode'] ?? 'delivery',
                     'notes'             => $item['notes'] ?? null,
 
                 ];
@@ -167,6 +166,7 @@ class ProcurementService
                 'organization_id' => $tenant['organization_id'],
                 'organization_unit_id' => $tenant['organization_unit_id'],
                 'supplier_id'    => $data['supplier_id'],
+                'purchase_mode'  => $data['purchase_mode'] ?? 'delivery',
                 'order_date'     => $data['order_date'],
                 'expected_date'  => $data['expected_date'] ?? null,
                 'status'         => 'draft',
@@ -224,6 +224,11 @@ class ProcurementService
 
         if (!is_numeric($data['supplier_id']) || (int) $data['supplier_id'] <= 0) {
             throw new RuntimeException('Supplier tidak valid.');
+        }
+
+        $purchaseMode = $data['purchase_mode'] ?? 'delivery';
+        if (!in_array($purchaseMode, ['delivery', 'pickup'], true)) {
+            throw new RuntimeException('Metode pembelian tidak valid.');
         }
 
         if (!$this->isValidDate($data['order_date'])) {
@@ -454,7 +459,7 @@ class ProcurementService
                 'subtotal'        => $subtotal,
                 'discount_amount' => $discountAmount,
                 'tax_amount'      => $taxAmount,
-                'purchase_mode'   => $data['purchase_mode'] ?? $order['purchase_mode'],
+                'purchase_mode'   => $data['purchase_mode'] ?? ($order['purchase_mode'] ?? 'delivery'),
                 'total_amount'    => $totalAmount,
                 'notes'           => $data['notes'] ?? null,
                 'updated_by'      => $userId,
