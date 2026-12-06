@@ -500,6 +500,61 @@ class ProcurementService
     }
 
     /**
+     * Approve Purchase Order.
+     * PO hanya dapat disetujui dari status draft dan harus memiliki item.
+     */
+    public function approvePurchaseOrder(int $orderId, int $userId): bool
+    {
+        $tenant = $this->currentTenant();
+        $this->db->transBegin();
+
+        try {
+            // Global procurement lock order starts with PO header, then PO items.
+            $order = $this->db->query(
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$orderId, $tenant['organization_id'], $tenant['organization_unit_id']]
+            )->getRowArray();
+
+            if (!$order) {
+                throw new RuntimeException('Purchase Order tidak ditemukan.');
+            }
+
+            if ($order['status'] !== 'draft') {
+                throw new RuntimeException('Hanya Purchase Order berstatus draft yang dapat disetujui.');
+            }
+
+            $items = $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$orderId]
+            )->getResultArray();
+
+            if ($items === []) {
+                throw new RuntimeException('Purchase Order tidak memiliki item dan tidak dapat disetujui.');
+            }
+
+            $updated = $this->purchaseOrderModel->update($orderId, [
+                'status' => 'approved',
+                'updated_by' => $userId,
+            ]);
+
+            if ($updated === false || $this->db->transStatus() === false) {
+                throw new RuntimeException('Gagal menyetujui Purchase Order.');
+            }
+
+            $this->commitTransaction();
+            return true;
+        } catch (Throwable $e) {
+            $this->db->transRollback();
+            throw $e;
+        }
+    }
+
+    /**
      * Delete Purchase Order.
      * Hanya PO draft tanpa Goods Receipt yang dapat dihapus.
      */
