@@ -257,15 +257,28 @@ class GoodsReceiptApiController extends ApiController
 
             $purchaseOrderId = (int) $data['purchase_order_id'];
 
-            $purchaseOrder = $this->purchaseOrderModel
-                ->where('organization_id', $tenant['organization_id'])
-                ->where('organization_unit_id', $tenant['organization_unit_id'])
-                ->find($purchaseOrderId);
+            // Parent-first lock order: PO header -> PO items -> GR header -> GR items.
+            $purchaseOrder = $this->db->query(
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
+            )->getRowArray();
 
             if (!$purchaseOrder) {
-                throw new RuntimeException(
-                    'Purchase Order tidak ditemukan.'
-                );
+                throw new RuntimeException('Purchase Order tidak ditemukan.');
+            }
+
+            $lockedPurchaseOrderItems = $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$purchaseOrderId]
+            )->getResultArray();
+
+            if ($lockedPurchaseOrderItems === []) {
+                throw new RuntimeException('Purchase Order belum memiliki item.');
             }
 
             if (!in_array($purchaseOrder['status'], ['approved', 'ordered', 'partial'], true)) {
