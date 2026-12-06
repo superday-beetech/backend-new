@@ -1097,6 +1097,10 @@ class InventoryService
                     0
                 ) AS posted_quantity_base
              FROM purchase_order_items poi
+             INNER JOIN purchase_orders po
+                ON po.id = poi.purchase_order_id
+               AND po.organization_id = ?
+               AND po.organization_unit_id = ?
              LEFT JOIN goods_receipt_items gri
                 ON gri.purchase_order_item_id = poi.id
              LEFT JOIN goods_receipts gr
@@ -1104,16 +1108,14 @@ class InventoryService
                AND gr.organization_id = ?
                AND gr.organization_unit_id = ?
              WHERE poi.purchase_order_id = ?
-               AND poi.organization_id = ?
-               AND poi.organization_unit_id = ?
              GROUP BY poi.id, poi.quantity_base',
                 [
                     $receiptId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
-                    $purchaseOrderId,
                     $tenant['organization_id'],
                     $tenant['organization_unit_id'],
+                    $purchaseOrderId,
                 ]
             )->getResultArray();
 
