@@ -352,6 +352,44 @@ class PurchaseApiController extends ApiController
     }
 
     /**
+     * POST /api/v1/procurement/purchase-api/approve/{id}
+     * Transisi draft -> approved.
+     */
+    public function approve($id = null)
+    {
+        $id = filter_var($id, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+
+        if ($id === false) {
+            return $this->errorResponse('ID Purchase Order tidak valid.', 400);
+        }
+
+        try {
+            $this->procurementService->approvePurchaseOrder(
+                $id,
+                (int) auth()->id()
+            );
+
+            $tenant = $this->currentTenant();
+            $order = $this->purchaseOrderModel
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->find($id);
+
+            return $this->successResponse(
+                $order,
+                'Purchase Order berhasil disetujui.'
+            );
+        } catch (RuntimeException $e) {
+            return $this->errorResponse($e->getMessage(), 422);
+        } catch (Throwable $e) {
+            log_message('error', '[PurchaseApiController::approve] ' . $e->getMessage());
+            return $this->errorResponse('Terjadi kesalahan saat menyetujui Purchase Order.', 500);
+        }
+    }
+
+    /**
      * DELETE /api/v1/pharmacy/procurement-api/deletePurchaseOrder/{id}
      */
     public function delete($id = null)
