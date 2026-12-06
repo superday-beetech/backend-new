@@ -15,7 +15,8 @@ class ApiRouter extends DynamicRouterBase
     protected string $defaultController = 'ProcurementApiController';
     protected array $customActions = [
         'PrintTemplatesController' => ['render', 'renderPdf'],
-        // atau kalau pakai short name:
         'PrintTemplates' => ['render', 'renderPdf'],
+        'PurchaseApiController' => ['approve'],
+        'GoodsReceiptApiController' => ['post-goods-receipt'],
     ];
 }
