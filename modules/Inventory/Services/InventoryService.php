@@ -16,11 +16,12 @@ use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
 use Modules\Core\Config\DatabaseConnect;
+use Modules\Inventory\Services\Concerns\PostsGoodsReceipts;
 
 class InventoryService
 {
+    use PostsGoodsReceipts;
     protected $db;
-
     protected GoodsReceiptModel $goodsReceiptModel;
     protected GoodsReceiptItemModel $goodsReceiptItemModel;
     protected ProductBatchModel $productBatchModel;
@@ -29,6 +30,7 @@ class InventoryService
     protected StockOpnameModel $stockOpnameModel;
     protected StockOpnameItemModel $stockOpnameItemModel;
     private DatabaseConnect $dbGroup;
+    private ?array $tenantContext = null;
 
     public function __construct()
     {
@@ -45,11 +47,44 @@ class InventoryService
         $this->stockOpnameItemModel = new StockOpnameItemModel();
     }
 
+    /**
+     * Resolve the authenticated user's active organization and unit.
+     * Operational inventory queries fail closed when no unit context exists.
+     */
+    private function currentTenant(): array
+    {
+        if ($this->tenantContext !== null) {
+            return $this->tenantContext;
+        }
+
+        $userId = (int) (service('authResolver')->getAuthenticatedUser()?->id ?? 0);
+
+        if ($userId < 1) {
+            throw new InvalidArgumentException('User tidak terautentikasi.');
+        }
+
+        $context = service('organizationContext')->getCurrentContext($userId);
+        $organizationId = (int) ($context['organization']['id'] ?? 0);
+        $unitId = (int) ($context['unit']['id'] ?? 0);
+
+        if ($organizationId < 1 || $unitId < 1) {
+            throw new InvalidArgumentException(
+                'Konteks organisasi dan unit aktif wajib dipilih.'
+            );
+        }
+
+        return $this->tenantContext = [
+            'organization_id' => $organizationId,
+            'organization_unit_id' => $unitId,
+        ];
+    }
+
     public function getStockOverview(array $filters = []): array
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
         $search = trim((string) ($filters['search'] ?? ''));
+        $tenant = $this->currentTenant();
 
         $countBuilder = $this->db->table('products p');
 
@@ -90,7 +125,14 @@ class InventoryService
             ), 0) AS expired_stock,
             COUNT(pb.id) AS batch_count
         ", false)
-            ->join('product_batches pb', 'pb.product_id = p.id', 'left');
+            ->join(
+                'product_batches pb',
+                'pb.product_id = p.id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            );
 
         if ($search !== '') {
             $builder->groupStart()
@@ -121,7 +163,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
+        $tenant = $this->currentTenant();
+
         $builder = $this->db->table('product_batches pb')
+            ->where('pb.organization_id', $tenant['organization_id'])
+            ->where('pb.organization_unit_id', $tenant['organization_unit_id'])
             ->join('products p', 'p.id = pb.product_id')
             ->select('
             pb.*,
@@ -169,7 +215,11 @@ class InventoryService
 
     public function getBatchDetail(int $batchId): array
     {
+        $tenant = $this->currentTenant();
+
         $batch = $this->db->table('product_batches pb')
+            ->where('pb.organization_id', $tenant['organization_id'])
+            ->where('pb.organization_unit_id', $tenant['organization_unit_id'])
             ->select('
             pb.*,
             p.sku,
@@ -193,7 +243,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
+        $tenant = $this->currentTenant();
+
         $builder = $this->db->table('stock_movements sm')
+            ->where('sm.organization_id', $tenant['organization_id'])
+            ->where('sm.organization_unit_id', $tenant['organization_unit_id'])
             ->select('
             sm.*,
             p.sku,
@@ -201,7 +255,14 @@ class InventoryService
             pb.batch_number
         ')
             ->join('products p', 'p.id = sm.product_id')
-            ->join('product_batches pb', 'pb.id = sm.batch_id', 'left');
+            ->join(
+                'product_batches pb',
+                'pb.id = sm.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            );
 
         if (!empty($filters['product_id'])) {
             $builder->where('sm.product_id', (int) $filters['product_id']);
@@ -262,7 +323,11 @@ class InventoryService
         $page = max(1, (int) ($filters['page'] ?? 1));
         $perPage = min(100, max(1, (int) ($filters['per_page'] ?? 10)));
 
-        $builder = $this->db->table('stock_opnames');
+        $tenant = $this->currentTenant();
+
+        $builder = $this->db->table('stock_opnames')
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id']);
 
         if (!empty($filters['status'])) {
             $builder->where('status', $filters['status']);
@@ -293,7 +358,11 @@ class InventoryService
 
     public function getOpnameDetail(int $id): array
     {
+        $tenant = $this->currentTenant();
+
         $opname = $this->db->table('stock_opnames')
+            ->where('organization_id', $tenant['organization_id'])
+            ->where('organization_unit_id', $tenant['organization_unit_id'])
             ->where('id', $id)
             ->get()
             ->getRowArray();
@@ -311,7 +380,14 @@ class InventoryService
             pb.expired_at
         ')
             ->join('products p', 'p.id = soi.product_id')
-            ->join('product_batches pb', 'pb.id = soi.batch_id', 'left')
+            ->join(
+                'product_batches pb',
+                'pb.id = soi.batch_id'
+                    . ' AND pb.organization_id = ' . $tenant['organization_id']
+                    . ' AND pb.organization_unit_id = ' . $tenant['organization_unit_id'],
+                'left',
+                false
+            )
             ->where('soi.stock_opname_id', $id)
             ->orderBy('p.name', 'ASC')
             ->get()
@@ -369,11 +445,14 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
             // Cek nomor opname di dalam transaksi.
             $exists = $this->db->table('stock_opnames')
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
                 ->where('opname_number', $number)
                 ->countAllResults();
 
@@ -390,9 +469,12 @@ class InventoryService
                 product_id,
                 quantity_remaining
              FROM product_batches
-             WHERE status = 'available'
+             WHERE organization_id = ?
+               AND organization_unit_id = ?
+               AND status = 'available'
              ORDER BY product_id ASC, id ASC
-             FOR UPDATE"
+             FOR UPDATE",
+                [$tenant['organization_id'], $tenant['organization_unit_id']]
             )->getResultArray();
 
             if (empty($batches)) {
@@ -403,6 +485,8 @@ class InventoryService
 
             $opnameId = $this->stockOpnameModel->insert([
                 'opname_number' => $number,
+                'organization_id' => $tenant['organization_id'],
+                'organization_unit_id' => $tenant['organization_unit_id'],
                 'opname_date'   => $date,
                 'status'        => 'draft',
                 'notes'         => $notes !== '' ? $notes : null,
@@ -468,6 +552,7 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
@@ -476,8 +561,10 @@ class InventoryService
                 'SELECT *
              FROM stock_opnames
              WHERE id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$opnameId]
+                [$opnameId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$opname) {
@@ -619,6 +706,7 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
@@ -627,8 +715,10 @@ class InventoryService
                 'SELECT *
              FROM stock_opnames
              WHERE id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
              FOR UPDATE',
-                [$opnameId]
+                [$opnameId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$opname) {
@@ -702,9 +792,11 @@ class InventoryService
                 "SELECT *
              FROM product_batches
              WHERE id IN ({$placeholders})
+               AND organization_id = ?
+               AND organization_unit_id = ?
              ORDER BY id ASC
              FOR UPDATE",
-                $batchIds
+                array_merge($batchIds, [$tenant['organization_id'], $tenant['organization_unit_id']])
             )->getResultArray();
 
             $batchMap = [];
@@ -809,6 +901,8 @@ class InventoryService
 
                 $movementId = $this->stockMovementModel->insert([
                     'product_id'     => (int) $item['product_id'],
+                    'organization_id' => $tenant['organization_id'],
+                    'organization_unit_id' => $tenant['organization_unit_id'],
                     'batch_id'       => $batchId,
                     'movement_date'  => $opname['opname_date'] . ' 00:00:00',
                     'movement_type'  => $movementType,
@@ -887,47 +981,79 @@ class InventoryService
      */
 
 
-    public function postGoodsReceipt(
+    /* public function postGoodsReceipt(
         int $receiptId,
         array $batchBreakdown,
         int $userId
     ): array {
+        $tenant = $this->currentTenant();
         $this->db->transBegin();
 
         try {
-            // 1. Lock Goods Receipt.
-            $receipt = $this->db->query(
-                'SELECT * FROM goods_receipts WHERE id = ? FOR UPDATE',
-                [$receiptId]
-            )->getRowArray();
+            // Resolve parent PO without locking the child receipt first.
+            // The receipt-to-PO relation is immutable after draft creation.
+            $receiptReference = $this->db->table('goods_receipts')
+                ->select('id, purchase_order_id')
+                ->where('id', $receiptId)
+                ->where('organization_id', $tenant['organization_id'])
+                ->where('organization_unit_id', $tenant['organization_unit_id'])
+                ->get()
+                ->getRowArray();
 
-            if (!$receipt) {
+            if (!$receiptReference) {
                 throw new RuntimeException('Goods Receipt tidak ditemukan.');
             }
 
-            if ($receipt['status'] !== 'draft') {
-                throw new RuntimeException(
-                    'Goods Receipt harus berstatus draft.'
-                );
-            }
+            $purchaseOrderId = (int) $receiptReference['purchase_order_id'];
 
-            $purchaseOrderId = (int) $receipt['purchase_order_id'];
-
-            // 2. Lock Purchase Order.
+            // Global lock order: purchase_orders -> purchase_order_items
+            // -> goods_receipts -> goods_receipt_items.
             $purchaseOrder = $this->db->query(
-                'SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE',
-                [$purchaseOrderId]
+                'SELECT * FROM purchase_orders
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$purchaseOrderId, $tenant['organization_id'], $tenant['organization_unit_id']]
             )->getRowArray();
 
             if (!$purchaseOrder) {
                 throw new RuntimeException('Purchase Order tidak ditemukan.');
             }
 
-            // 3. Lock Goods Receipt Items.
+            // Lock PO lines before either receipt header or receipt lines.
+            $lockedPoItems = $this->db->query(
+                'SELECT id FROM purchase_order_items
+                 WHERE purchase_order_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
+                [$purchaseOrderId]
+            )->getResultArray();
+
+            if ($lockedPoItems === []) {
+                throw new RuntimeException('Purchase Order belum memiliki item.');
+            }
+
+            // Lock Goods Receipt only after the PO aggregate has been locked.
+            $receipt = $this->db->query(
+                'SELECT * FROM goods_receipts
+                 WHERE id = ? AND organization_id = ? AND organization_unit_id = ?
+                 FOR UPDATE',
+                [$receiptId, $tenant['organization_id'], $tenant['organization_unit_id']]
+            )->getRowArray();
+
+            if (!$receipt || (int) $receipt['purchase_order_id'] !== $purchaseOrderId) {
+                throw new RuntimeException('Goods Receipt tidak ditemukan atau relasi PO berubah.');
+            }
+
+            if ($receipt['status'] !== 'draft') {
+                throw new RuntimeException('Goods Receipt harus berstatus draft.');
+            }
+
+            // Finally lock receipt lines.
             $items = $this->db->query(
                 'SELECT * FROM goods_receipt_items
-             WHERE goods_receipt_id = ?
-             FOR UPDATE',
+                 WHERE goods_receipt_id = ?
+                 ORDER BY id ASC
+                 FOR UPDATE',
                 [$receiptId]
             )->getResultArray();
 
@@ -971,13 +1097,26 @@ class InventoryService
                     0
                 ) AS posted_quantity_base
              FROM purchase_order_items poi
+              INNER JOIN purchase_orders po
+                ON po.id = poi.purchase_order_id
+               AND po.organization_id = ?
+               AND po.organization_unit_id = ?
              LEFT JOIN goods_receipt_items gri
                 ON gri.purchase_order_item_id = poi.id
              LEFT JOIN goods_receipts gr
                 ON gr.id = gri.goods_receipt_id
+               AND gr.organization_id = ?
+               AND gr.organization_unit_id = ?
              WHERE poi.purchase_order_id = ?
              GROUP BY poi.id, poi.quantity_base',
-                [$receiptId, $purchaseOrderId]
+                [
+                    $receiptId,
+                    $tenant['organization_id'],
+                    $tenant['organization_unit_id'],
+                    $tenant['organization_id'],
+                    $tenant['organization_unit_id'],
+                    $purchaseOrderId,
+                ]
             )->getResultArray();
 
             if (empty($poItems)) {
@@ -1133,6 +1272,8 @@ class InventoryService
                     // Buat Product Batch.
                     $batchId = $this->productBatchModel->insert([
                         'product_id'            => (int) $item['product_id'],
+                        'organization_id'       => $tenant['organization_id'],
+                        'organization_unit_id'  => $tenant['organization_unit_id'],
                         'goods_receipt_item_id' => $itemId,
                         'batch_number'          => $batchNumber,
                         'expired_at'            => $expiredAt,
@@ -1151,6 +1292,8 @@ class InventoryService
                     // Catat Stock Movement dalam satuan dasar.
                     $movementId = $this->stockMovementModel->insert([
                         'product_id'     => (int) $item['product_id'],
+                        'organization_id' => $tenant['organization_id'],
+                        'organization_unit_id' => $tenant['organization_unit_id'],
                         'batch_id'       => (int) $batchId,
                         'movement_date'  => $receipt['received_date'],
                         'movement_type'  => 'in',
@@ -1249,7 +1392,7 @@ class InventoryService
 
             throw $e;
         }
-    }
+    } */
 
     /**
      * Generate FEFO batch allocation.
@@ -1267,6 +1410,8 @@ class InventoryService
             );
         }
 
+        $tenant = $this->currentTenant();
+
         $batches = $this->db->query(
             "SELECT
                 id,
@@ -1276,6 +1421,8 @@ class InventoryService
                 unit_cost
              FROM product_batches
              WHERE product_id = ?
+               AND organization_id = ?
+               AND organization_unit_id = ?
                AND status = 'available'
                AND quantity_remaining > 0
                AND (
@@ -1286,7 +1433,7 @@ class InventoryService
                 expired_at IS NULL ASC,
                 expired_at ASC,
                 id ASC",
-            [$productId]
+            [$productId, $tenant['organization_id'], $tenant['organization_unit_id']]
         )->getResultArray();
 
         $remaining = $quantity;
